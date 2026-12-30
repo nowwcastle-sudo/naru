@@ -1,9 +1,17 @@
 package io.github.nowwcastle.naru;
 
+import java.io.BufferedReader;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -11,17 +19,28 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
  * Pure-Java OAuth 2.0 PKCE (RFC 7636, S256) helpers for serverless Google Drive (drive.file) auth.
- * Zero android.*, Config, or client_secret dependencies.
+ * Supports custom scheme, reverse client ID scheme, and RFC 8252 127.0.0.1 loopback redirects.
+ * Zero android.*, Config, or hardcoded client_secret dependencies.
  */
 public final class OAuthPkce {
 
     public static final String REDIRECT_URI = "io.github.nowwcastle.naru:/oauth2redirect";
     public static final String EXPECTED_SCHEME = "io.github.nowwcastle.naru";
     public static final String EXPECTED_PATH = "/oauth2redirect";
+    public static final String REDIRECT_MODE_LOOPBACK = "loopback";
+    public static final String REDIRECT_MODE_CUSTOM = "custom";
+    public static final String REDIRECT_MODE_REVERSE = "reverse";
+
+    private static final String GOOGLE_CLIENT_ID_SUFFIX = ".apps.googleusercontent.com";
+    private static final String REVERSE_CLIENT_ID_PREFIX = "com.googleusercontent.apps.";
+    private static final String LOOPBACK_HOST = "127.0.0.1";
+    private static final String LOOPBACK_PATH = "/callback";
+
     public static final String SCOPE = "https://www.googleapis.com/auth/drive.file";
     public static final String AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
     public static final String TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
@@ -29,6 +48,7 @@ public final class OAuthPkce {
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 30_000;
     private static final int MAX_BODY_BYTES = 256 * 1024;
+    private static final int MAX_HEADER_LINES = 64;
     private static final SecureRandom RNG = new SecureRandom();
 
     private OAuthPkce() {}
@@ -52,6 +72,156 @@ public final class OAuthPkce {
             this.tokenType = tokenType;
             this.scope = scope;
         }
+    }
+
+    /**
+     * Embedded RFC 8252 ephemeral 127.0.0.1 HTTP loopback receiver for Desktop OAuth clients.
+     */
+    public static final class LoopbackReceiver implements Closeable {
+
+        private static final byte[] OK_HTML_BYTES = (
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Naru</title></head>"
+                + "<body><h3>Naru</h3><p>Google Drive authentication complete. "
+                + "You can close this browser tab and return to Naru.</p></body></html>"
+        ).getBytes(StandardCharsets.UTF_8);
+
+        private final ServerSocket serverSocket;
+        private final int port;
+        private final String redirectUri;
+        private volatile boolean closed;
+
+        public LoopbackReceiver() throws IOException {
+            this.serverSocket = new ServerSocket(0, 1, InetAddress.getByName(LOOPBACK_HOST));
+            this.port = this.serverSocket.getLocalPort();
+            this.redirectUri = loopbackRedirectUri(this.port);
+        }
+
+        public int getPort() {
+            return port;
+        }
+
+        public int port() {
+            return port;
+        }
+
+        public String getRedirectUri() {
+            return redirectUri;
+        }
+
+        public String redirectUri() {
+            return redirectUri;
+        }
+
+        public String awaitCallback(long timeoutMs) throws IOException {
+            return awaitRedirectUri(timeoutMs);
+        }
+
+        public String awaitRedirectUri(long timeoutMs) throws IOException {
+            if (closed || serverSocket.isClosed()) {
+                throw new IOException("LoopbackReceiver is closed");
+            }
+            long deadline = System.currentTimeMillis() + Math.max(1L, timeoutMs);
+            while (!closed && !serverSocket.isClosed()) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0L) {
+                    throw new SocketTimeoutException("Timed out waiting for OAuth loopback callback");
+                }
+                int soTimeout = remaining > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) remaining;
+                serverSocket.setSoTimeout(soTimeout);
+                Socket socket = serverSocket.accept();
+                try (Socket client = socket) {
+                    client.setSoTimeout(2000);
+                    String target = readCallbackTarget(client.getInputStream());
+                    if (target == null) {
+                        writeHttpResponse(client.getOutputStream(),
+                                "404 Not Found", "text/plain; charset=UTF-8",
+                                "Not Found".getBytes(StandardCharsets.UTF_8));
+                        continue;
+                    }
+                    writeHttpResponse(client.getOutputStream(),
+                            "200 OK", "text/html; charset=UTF-8", OK_HTML_BYTES);
+                    return "http://" + LOOPBACK_HOST + ":" + port + target;
+                } catch (SocketTimeoutException ignored) {
+                    // Ignore stalled pre-connect socket and keep waiting until deadline.
+                }
+            }
+            throw new IOException("LoopbackReceiver closed before callback");
+        }
+
+        private static String readCallbackTarget(InputStream in) throws IOException {
+            BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.US_ASCII));
+            String requestLine = reader.readLine();
+            if (requestLine == null) {
+                return null;
+            }
+            for (int i = 0; i < MAX_HEADER_LINES; i++) {
+                String line = reader.readLine();
+                if (line == null || line.isEmpty()) {
+                    break;
+                }
+            }
+            int sp1 = requestLine.indexOf(' ');
+            if (sp1 <= 0) {
+                return null;
+            }
+            String method = requestLine.substring(0, sp1);
+            int sp2 = requestLine.indexOf(' ', sp1 + 1);
+            String target = sp2 > sp1 ? requestLine.substring(sp1 + 1, sp2) : requestLine.substring(sp1 + 1);
+            if (!"GET".equalsIgnoreCase(method)) {
+                return null;
+            }
+            if (LOOPBACK_PATH.equals(target) || target.startsWith(LOOPBACK_PATH + "?")) {
+                return target;
+            }
+            return null;
+        }
+
+        private static void writeHttpResponse(
+                OutputStream out,
+                String status,
+                String contentType,
+                byte[] body) throws IOException {
+            String headers = "HTTP/1.1 " + status + "\r\n"
+                    + "Content-Type: " + contentType + "\r\n"
+                    + "Content-Length: " + body.length + "\r\n"
+                    + "Connection: close\r\n"
+                    + "\r\n";
+            out.write(headers.getBytes(StandardCharsets.US_ASCII));
+            out.write(body);
+            out.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            serverSocket.close();
+        }
+    }
+
+    public static String reverseClientIdRedirectUri(String clientId) {
+        if (clientId == null) {
+            return "";
+        }
+        String trimmed = clientId.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String lower = trimmed.toLowerCase(Locale.US);
+        if (!lower.endsWith(GOOGLE_CLIENT_ID_SUFFIX) || trimmed.length() <= GOOGLE_CLIENT_ID_SUFFIX.length()) {
+            return "";
+        }
+        String prefix = trimmed.substring(0, trimmed.length() - GOOGLE_CLIENT_ID_SUFFIX.length()).trim();
+        if (prefix.isEmpty() || !isSchemeSafeSuffix(prefix)) {
+            return "";
+        }
+        return REVERSE_CLIENT_ID_PREFIX + prefix + ":" + EXPECTED_PATH;
+    }
+
+    public static String loopbackRedirectUri(int port) {
+        if (port <= 0 || port > 65535) {
+            throw new IllegalArgumentException("Invalid loopback port: " + port);
+        }
+        return "http://" + LOOPBACK_HOST + ":" + port + LOOPBACK_PATH;
     }
 
     public static String generateCodeVerifier() {
@@ -98,6 +268,13 @@ public final class OAuthPkce {
     }
 
     public static String extractAuthCode(String uriString, String expectedState) {
+        return extractAuthCode(uriString, expectedState, null);
+    }
+
+    public static String extractAuthCode(
+            String uriString,
+            String expectedState,
+            String expectedRedirectUri) {
         if (uriString == null || uriString.trim().isEmpty()) {
             throw new IllegalArgumentException("Redirect URI is empty");
         }
@@ -107,12 +284,8 @@ public final class OAuthPkce {
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Malformed redirect URI", e);
         }
-        if (!EXPECTED_SCHEME.equals(uri.getScheme())) {
-            throw new IllegalArgumentException("Unexpected URI scheme: " + uri.getScheme());
-        }
-        if (!EXPECTED_PATH.equals(uri.getPath())) {
-            throw new IllegalArgumentException("Unexpected URI path: " + uri.getPath());
-        }
+        validateRedirectUri(uri, expectedRedirectUri);
+
         Map<String, String> params = parseQuery(uri.getRawQuery());
         String error = params.get("error");
         if (error != null && !error.isEmpty()) {
@@ -140,6 +313,16 @@ public final class OAuthPkce {
             String code,
             String codeVerifier,
             String redirectUri) throws IOException {
+        return exchangeCode(tokenUrl, clientId, null, code, codeVerifier, redirectUri);
+    }
+
+    public static TokenResult exchangeCode(
+            String tokenUrl,
+            String clientId,
+            String clientSecret,
+            String code,
+            String codeVerifier,
+            String redirectUri) throws IOException {
         requireNonEmpty(clientId, "clientId");
         requireNonEmpty(code, "code");
         requireNonEmpty(codeVerifier, "codeVerifier");
@@ -148,12 +331,16 @@ public final class OAuthPkce {
         String effectiveRedirect = (redirectUri == null || redirectUri.trim().isEmpty())
                 ? REDIRECT_URI : redirectUri.trim();
 
-        String form = "grant_type=authorization_code"
-                + "&client_id=" + urlEnc(clientId.trim())
-                + "&code=" + urlEnc(code.trim())
-                + "&code_verifier=" + urlEnc(codeVerifier.trim())
-                + "&redirect_uri=" + urlEnc(effectiveRedirect);
-        byte[] bodyBytes = form.getBytes(StandardCharsets.UTF_8);
+        StringBuilder form = new StringBuilder();
+        form.append("grant_type=authorization_code")
+                .append("&client_id=").append(urlEnc(clientId.trim()))
+                .append("&code=").append(urlEnc(code.trim()))
+                .append("&code_verifier=").append(urlEnc(codeVerifier.trim()))
+                .append("&redirect_uri=").append(urlEnc(effectiveRedirect));
+        if (clientSecret != null && !clientSecret.trim().isEmpty()) {
+            form.append("&client_secret=").append(urlEnc(clientSecret.trim()));
+        }
+        byte[] bodyBytes = form.toString().getBytes(StandardCharsets.UTF_8);
 
         HttpURLConnection http = (HttpURLConnection) URI.create(effectiveTokenUrl).toURL().openConnection();
         http.setRequestMethod("POST");
@@ -165,7 +352,9 @@ public final class OAuthPkce {
         http.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
 
         try {
-            http.getOutputStream().write(bodyBytes);
+            try (OutputStream out = http.getOutputStream()) {
+                out.write(bodyBytes);
+            }
             int status = http.getResponseCode();
             InputStream in = status < 400 ? http.getInputStream() : http.getErrorStream();
             String respBody = "";
@@ -193,10 +382,79 @@ public final class OAuthPkce {
             String tokenType = MiniJson.str(parsed, "token_type", "Bearer");
             String scope = MiniJson.str(parsed, "scope", SCOPE);
             return new TokenResult(accessToken, refreshToken, expiresIn, tokenType, scope);
-        } catch (IOException e) {
+        } finally {
             http.disconnect();
-            throw e;
         }
+    }
+
+    private static void validateRedirectUri(URI uri, String expectedRedirectUri) {
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        int port = uri.getPort();
+        String path = uri.getPath();
+
+        boolean isCustom = EXPECTED_SCHEME.equals(scheme)
+                && EXPECTED_PATH.equals(path)
+                && (host == null || host.isEmpty())
+                && port == -1;
+        boolean isReverse = scheme != null
+                && scheme.startsWith(REVERSE_CLIENT_ID_PREFIX)
+                && scheme.length() > REVERSE_CLIENT_ID_PREFIX.length()
+                && EXPECTED_PATH.equals(path)
+                && (host == null || host.isEmpty())
+                && port == -1;
+        boolean isLoopback = "http".equalsIgnoreCase(scheme)
+                && LOOPBACK_HOST.equals(host)
+                && port > 0
+                && LOOPBACK_PATH.equals(path);
+
+        if (!isCustom && !isReverse && !isLoopback) {
+            throw new IllegalArgumentException(
+                    "Unexpected redirect URI: scheme=" + scheme + " path=" + path);
+        }
+
+        if (expectedRedirectUri != null && !expectedRedirectUri.trim().isEmpty()) {
+            URI expected;
+            try {
+                expected = URI.create(expectedRedirectUri.trim());
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Malformed expected redirect URI", e);
+            }
+            boolean schemeOk = expected.getScheme() != null
+                    && expected.getScheme().equalsIgnoreCase(scheme);
+            boolean hostOk = sameNullableIgnoreCase(expected.getHost(), host);
+            boolean portOk = expected.getPort() == port;
+            boolean pathOk = sameNullableExact(expected.getPath(), path);
+            if (!schemeOk || !hostOk || !portOk || !pathOk) {
+                throw new IllegalArgumentException(
+                        "Redirect URI mismatch: expected " + expectedRedirectUri.trim());
+            }
+        }
+    }
+
+    private static boolean isSchemeSafeSuffix(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            boolean ok = (ch >= 'a' && ch <= 'z')
+                    || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == '.' || ch == '-' || ch == '+';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameNullableIgnoreCase(String a, String b) {
+        if (a == null || a.isEmpty()) {
+            return b == null || b.isEmpty();
+        }
+        return b != null && a.equalsIgnoreCase(b);
+    }
+
+    private static boolean sameNullableExact(String a, String b) {
+        return a == null ? b == null : a.equals(b);
     }
 
     private static Map<String, String> parseQuery(String rawQuery) {

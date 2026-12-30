@@ -6,15 +6,23 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * Unified SQLite WAL outbox (outbox.db) replacing dual queue.db + drive.db.
@@ -26,6 +34,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
     private static final String DB_NAME = "outbox.db";
     private static final int DB_VERSION = 1;
     private static final int RECENT_IDS_CAP = 512;
+    private static final Pattern DAY_KEY_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
 
     public static final String SINK_GDRIVE = "gdrive";
     public static final String SINK_WEBHOOK = "webhook";
@@ -37,6 +46,8 @@ public final class OutboxStore extends SQLiteOpenHelper {
     private static volatile OutboxStore instance;
 
     private final Object writeLock = new Object();
+    private final File dayCacheDir;
+    private volatile boolean overridesLoaded;
     private final ConcurrentHashMap<String, String> tagOverrides = new ConcurrentHashMap<String, String>();
     private final Map<String, Boolean> recentIds = Collections.synchronizedMap(
             new LinkedHashMap<String, Boolean>(RECENT_IDS_CAP + 16, 0.75f, true) {
@@ -174,8 +185,8 @@ public final class OutboxStore extends SQLiteOpenHelper {
 
     private OutboxStore(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
+        this.dayCacheDir = new File(context.getApplicationContext().getFilesDir(), "day_cache");
         setWriteAheadLoggingEnabled(true);
-        loadTagOverrides();
     }
 
     @Override
@@ -249,8 +260,14 @@ public final class OutboxStore extends SQLiteOpenHelper {
         // Version 1 initial schema.
     }
 
-    private void loadTagOverrides() {
+    private void ensureOverridesLoaded() {
+        if (overridesLoaded) {
+            return;
+        }
         synchronized (writeLock) {
+            if (overridesLoaded) {
+                return;
+            }
             SQLiteDatabase db = getReadableDatabase();
             Cursor c = db.rawQuery("SELECT group_key, tag FROM tag_overrides", null);
             try {
@@ -261,6 +278,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
                         tagOverrides.put(gk, tag.trim());
                     }
                 }
+                overridesLoaded = true;
             } finally {
                 c.close();
             }
@@ -268,6 +286,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
     }
 
     public Map<String, String> tagOverrides() {
+        ensureOverridesLoaded();
         return Collections.unmodifiableMap(tagOverrides);
     }
 
@@ -501,16 +520,17 @@ public final class OutboxStore extends SQLiteOpenHelper {
         synchronized (writeLock) {
             SQLiteDatabase db = getReadableDatabase();
             Cursor c = db.rawQuery(
-                    "SELECT day_key, file_id, created, cached_jsonl, synced_seq FROM day_files WHERE day_key = ?",
+                    "SELECT day_key, file_id, created, synced_seq FROM day_files WHERE day_key = ?",
                     new String[]{dayKey});
             try {
                 if (c.moveToFirst()) {
+                    String cachedJsonl = readDayCacheFile(dayKey);
                     return new DayFileRow(
                             c.getString(0),
                             c.getString(1),
                             c.getInt(2),
-                            c.getString(3),
-                            c.getLong(4)
+                            cachedJsonl,
+                            c.getLong(3)
                     );
                 }
                 return null;
@@ -522,12 +542,13 @@ public final class OutboxStore extends SQLiteOpenHelper {
 
     public void upsertDayFile(String dayKey, String fileId, int created, String cachedJsonl, long syncedSeq) {
         synchronized (writeLock) {
+            writeDayCacheFile(dayKey, cachedJsonl == null ? "" : cachedJsonl);
             SQLiteDatabase db = getWritableDatabase();
             ContentValues cv = new ContentValues();
             cv.put("day_key", dayKey);
             cv.put("file_id", fileId == null ? "" : fileId);
             cv.put("created", created);
-            cv.put("cached_jsonl", cachedJsonl == null ? "" : cachedJsonl);
+            cv.put("cached_jsonl", "");
             cv.put("synced_seq", syncedSeq);
             db.insertWithOnConflict("day_files", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
         }
@@ -537,6 +558,84 @@ public final class OutboxStore extends SQLiteOpenHelper {
         synchronized (writeLock) {
             SQLiteDatabase db = getWritableDatabase();
             db.delete("day_files", null, null);
+            deleteDayCacheFiles(null);
+        }
+    }
+
+    private static boolean isValidDayKey(String dayKey) {
+        return dayKey != null && DAY_KEY_PATTERN.matcher(dayKey).matches();
+    }
+
+    private String readDayCacheFile(String dayKey) {
+        if (!isValidDayKey(dayKey)) {
+            return null;
+        }
+        File file = new File(dayCacheDir, dayKey + ".jsonl");
+        if (!file.isFile()) {
+            return null;
+        }
+        try (FileInputStream fis = new FileInputStream(file);
+             ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.min(Math.max(file.length(), 0L), 65536L))) {
+            byte[] buf = new byte[8192];
+            int r;
+            while ((r = fis.read(buf)) >= 0) {
+                if (r > 0) {
+                    out.write(buf, 0, r);
+                }
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private void writeDayCacheFile(String dayKey, String content) {
+        if (!isValidDayKey(dayKey)) {
+            return;
+        }
+        if (!dayCacheDir.exists() && !dayCacheDir.mkdirs()) {
+            return;
+        }
+        File tmp = new File(dayCacheDir, dayKey + ".jsonl.tmp");
+        File target = new File(dayCacheDir, dayKey + ".jsonl");
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
+                fos.write(bytes);
+                fos.getFD().sync();
+            }
+            if (!tmp.renameTo(target)) {
+                if (target.exists()) {
+                    target.delete();
+                }
+                if (!tmp.renameTo(target)) {
+                    tmp.delete();
+                }
+            }
+        } catch (IOException ignored) {
+            if (tmp.exists()) {
+                tmp.delete();
+            }
+        }
+    }
+
+    private void deleteDayCacheFiles(Set<String> keepDayKeys) {
+        if (!dayCacheDir.isDirectory()) {
+            return;
+        }
+        File[] files = dayCacheDir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File f : files) {
+            String name = f.getName();
+            if (keepDayKeys != null && name.endsWith(".jsonl") && !name.endsWith(".jsonl.tmp")) {
+                String key = name.substring(0, name.length() - 6);
+                if (isValidDayKey(key) && keepDayKeys.contains(key)) {
+                    continue;
+                }
+            }
+            f.delete();
         }
     }
 
@@ -708,9 +807,23 @@ public final class OutboxStore extends SQLiteOpenHelper {
     public List<UnclassifiedGroupRow> listUnclassifiedGroups() {
         long cutoff = System.currentTimeMillis() - EventRules.UNCLASSIFIED_TTL_MS;
         synchronized (writeLock) {
-            SQLiteDatabase db = getWritableDatabase();
-            db.delete("unclassified_groups", "last_seen_ms < ?", new String[]{String.valueOf(cutoff)});
-            Cursor c = db.rawQuery(
+            SQLiteDatabase rdb = getReadableDatabase();
+            boolean hasExpired = false;
+            Cursor exp = rdb.rawQuery(
+                    "SELECT 1 FROM unclassified_groups WHERE last_seen_ms < ? LIMIT 1",
+                    new String[]{String.valueOf(cutoff)});
+            try {
+                hasExpired = exp.moveToFirst();
+            } finally {
+                exp.close();
+            }
+            if (hasExpired) {
+                getWritableDatabase().delete(
+                        "unclassified_groups",
+                        "last_seen_ms < ?",
+                        new String[]{String.valueOf(cutoff)});
+            }
+            Cursor c = rdb.rawQuery(
                     "SELECT group_key, pkg, app, channel_id, sender, sample_title, sample_body, count, last_seen_ms "
                             + "FROM unclassified_groups ORDER BY last_seen_ms DESC LIMIT ?",
                     new String[]{String.valueOf(EventRules.UNCLASSIFIED_MAX_GROUPS)});
@@ -749,8 +862,10 @@ public final class OutboxStore extends SQLiteOpenHelper {
         if (groupKey == null || groupKey.isEmpty() || tag == null || tag.trim().isEmpty()) {
             return;
         }
+        ensureOverridesLoaded();
         String cleanTag = tag.trim();
         long now = System.currentTimeMillis();
+        boolean isWildcard = groupKey.endsWith("|*");
 
         // Update O(1) lookup map immediately before DB/enqueue.
         tagOverrides.put(groupKey, cleanTag);
@@ -764,18 +879,26 @@ public final class OutboxStore extends SQLiteOpenHelper {
                 cv.put("tag", cleanTag);
                 cv.put("updated_ms", now);
                 db.insertWithOnConflict("tag_overrides", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
-                db.delete("unclassified_groups", "group_key = ?", new String[]{groupKey});
+                if (isWildcard) {
+                    db.delete(
+                            "unclassified_groups",
+                            "pkg = ? AND channel_id = ?",
+                            new String[]{EventRules.safe(pkg), EventRules.safe(channelId)});
+                } else {
+                    db.delete("unclassified_groups", "group_key = ?", new String[]{groupKey});
+                }
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
             }
         }
 
+        String fbSender = isWildcard ? "*" : EventRules.safe(sender);
         Map<String, Object> feedback = new LinkedHashMap<String, Object>();
         feedback.put("group_key", groupKey);
         feedback.put("pkg", EventRules.safe(pkg));
         feedback.put("channel_id", EventRules.safe(channelId));
-        feedback.put("sender", Masker.maskText(EventRules.safe(sender)));
+        feedback.put("sender", isWildcard ? "*" : Masker.maskText(fbSender));
         feedback.put("assigned_tag", cleanTag);
         feedback.put("sample_title", Masker.maskText(EventRules.safe(sampleTitle)));
         feedback.put("sample_body", Masker.maskText(EventRules.safe(sampleBody)));
@@ -783,7 +906,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
         Map<String, Object> extra = new LinkedHashMap<String, Object>();
         extra.put("feedback", feedback);
 
-        String canonical = EventRules.canonicalIdentityTagFeedback(pkg, channelId, sender, now, cleanTag);
+        String canonical = EventRules.canonicalIdentityTagFeedback(pkg, channelId, fbSender, now, cleanTag);
         enqueueBuiltEvent(
                 c,
                 now,
@@ -793,7 +916,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
                 channelId,
                 "",
                 "",
-                sender,
+                fbSender,
                 sampleTitle,
                 sampleBody,
                 cleanTag,
@@ -819,16 +942,32 @@ public final class OutboxStore extends SQLiteOpenHelper {
             }
             SQLiteDatabase db = getWritableDatabase();
             db.beginTransaction();
+            Set<String> keepDayKeys = new HashSet<String>();
             try {
                 db.delete("events", "seq <= ? AND day_key <> ?",
                         new String[]{String.valueOf(minSeq), currentDayKey});
                 db.delete("day_files",
                         "day_key <> ? AND day_key NOT IN (SELECT DISTINCT day_key FROM events)",
                         new String[]{currentDayKey});
+                Cursor c = db.rawQuery("SELECT day_key FROM day_files", null);
+                try {
+                    while (c.moveToNext()) {
+                        String dk = c.getString(0);
+                        if (isValidDayKey(dk)) {
+                            keepDayKeys.add(dk);
+                        }
+                    }
+                } finally {
+                    c.close();
+                }
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
             }
+            if (isValidDayKey(currentDayKey)) {
+                keepDayKeys.add(currentDayKey);
+            }
+            deleteDayCacheFiles(keepDayKeys);
         }
     }
 

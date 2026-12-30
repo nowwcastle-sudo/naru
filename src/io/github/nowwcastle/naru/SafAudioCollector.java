@@ -2,6 +2,7 @@ package io.github.nowwcastle.naru;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.UriPermission;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
@@ -67,6 +68,29 @@ public final class SafAudioCollector {
             this.relDir = relDir;
             this.depth = depth;
         }
+    }
+
+    public static boolean hasPersistedSafPermission(Context c, String treeUriStr) {
+        if (c == null || treeUriStr == null || treeUriStr.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            List<UriPermission> perms =
+                    c.getApplicationContext().getContentResolver().getPersistedUriPermissions();
+            if (perms == null) {
+                return false;
+            }
+            String target = treeUriStr.trim();
+            for (UriPermission p : perms) {
+                if (p != null && p.isReadPermission() && p.getUri() != null
+                        && target.equals(p.getUri().toString())) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
     }
 
     public static ScanResult scan(Context c) {

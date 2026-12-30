@@ -438,6 +438,53 @@ class NaruReadCliTests(unittest.TestCase):
                         f"Expected ReDoS rejection for {pat!r}, got stdout={res.stdout!r}",
                     )
 
+    def test_add_rule_rejects_atomic_conditional_and_invalid_inline_flags(self) -> None:
+        key_str, _, _ = _make_key()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Fast rejection via CLI (timeout=2.0s guards against probe hang on (?>(a+)+$))
+            for pat in (
+                "(?>(K+)+$)",
+                "(?>a|(K+)+)b",
+                "(?>(a+)+$)",
+                "(?(1)a|b)",
+                "(?z:abc)",
+            ):
+                with self.subTest(rejected=pat):
+                    res = subprocess.run(
+                        [
+                            sys.executable,
+                            str(SCRIPT),
+                            "add-rule",
+                            "--root",
+                            str(root),
+                            "--tag",
+                            "payment",
+                            "--pattern",
+                            pat,
+                            "--dry-run",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        env={**os.environ, "NARU_KEY": key_str},
+                        timeout=2.0,
+                        check=False,
+                    )
+                    self.assertNotEqual(
+                        res.returncode,
+                        0,
+                        f"Expected NaruValidationError for {pat!r}, got stdout={res.stdout!r}",
+                    )
+                    with self.assertRaises(naru_read.NaruValidationError):
+                        naru_read.validate_regex(pat)
+
+            # Valid inline flags must continue to be accepted
+            for safe_pat in ("(?i:sale)", "(?i)sale"):
+                with self.subTest(accepted=safe_pat):
+                    compiled = naru_read.validate_regex(safe_pat)
+                    self.assertIsNotNone(compiled.search("Flash SALE today"))
+
 
 if __name__ == "__main__":
     unittest.main()

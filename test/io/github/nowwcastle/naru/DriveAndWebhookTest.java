@@ -4,18 +4,25 @@ import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -29,7 +36,9 @@ public final class DriveAndWebhookTest {
     public static void main(String[] args) throws Exception {
         testOAuthPkce();
         testDriveClientFlow();
+        testDriveConflictMergeAndOptionalSecret();
         testWebhookClientFormattingAndRateLimits();
+        testWebhookLoopbackCleartextGuard();
         testWebhookSplitPreservesSurrogatePairs();
         System.out.println("DriveAndWebhookTest: ALL PASSED");
     }
@@ -49,9 +58,45 @@ public final class DriveAndWebhookTest {
         assert authUrl.contains("drive.file");
         assert authUrl.contains("state=" + state);
 
-        // Valid redirect extraction
+        // Reverse client ID redirect URI generation
+        assert "com.googleusercontent.apps.demo-12345:/oauth2redirect".equals(
+                OAuthPkce.reverseClientIdRedirectUri("demo-12345.apps.googleusercontent.com"));
+        assert "com.googleusercontent.apps.demo-12345:/oauth2redirect".equals(
+                OAuthPkce.reverseClientIdRedirectUri("  demo-12345.apps.googleusercontent.com  "));
+        assert "".equals(OAuthPkce.reverseClientIdRedirectUri(""));
+        assert "".equals(OAuthPkce.reverseClientIdRedirectUri(null));
+        assert "".equals(OAuthPkce.reverseClientIdRedirectUri("example.com"));
+        assert "".equals(OAuthPkce.reverseClientIdRedirectUri(".apps.googleusercontent.com"));
+
+        // Loopback redirect URI helper
+        assert "http://127.0.0.1:43210/callback".equals(OAuthPkce.loopbackRedirectUri(43210));
+
+        // Valid redirect extraction across custom scheme, reverse client ID, and loopback
         String validUri = OAuthPkce.REDIRECT_URI + "?code=auth_code_123&state=" + state;
         assert "auth_code_123".equals(OAuthPkce.extractAuthCode(validUri, state));
+        assert "auth_code_123".equals(OAuthPkce.extractAuthCode(validUri, state, OAuthPkce.REDIRECT_URI));
+
+        String reverseRedirect = OAuthPkce.reverseClientIdRedirectUri("demo-12345.apps.googleusercontent.com");
+        String reverseUri = reverseRedirect + "?code=rev_code_456&state=" + state;
+        assert "rev_code_456".equals(OAuthPkce.extractAuthCode(reverseUri, state, reverseRedirect));
+
+        String loopRedirect = OAuthPkce.loopbackRedirectUri(54321);
+        String loopUri = loopRedirect + "?code=loop_code_789&state=" + state;
+        assert "loop_code_789".equals(OAuthPkce.extractAuthCode(loopUri, state, loopRedirect));
+
+        // Wrong redirect URI / unexpected scheme rejected
+        try {
+            OAuthPkce.extractAuthCode(loopUri, state, OAuthPkce.REDIRECT_URI);
+            throw new AssertionError("Expected expectedRedirectUri mismatch");
+        } catch (IllegalArgumentException expected) {
+            // Expected
+        }
+        try {
+            OAuthPkce.extractAuthCode("http://example.com:54321/callback?code=x&state=" + state, state, null);
+            throw new AssertionError("Expected non-loopback http rejection");
+        } catch (IllegalArgumentException expected) {
+            // Expected
+        }
 
         // CSRF state mismatch rejected
         try {
@@ -69,7 +114,50 @@ public final class DriveAndWebhookTest {
             assert expected.getMessage().contains("access_denied");
         }
 
-        // Token exchange against fake /token server
+        // Embedded LoopbackReceiver real socket test (404 on /favicon.ico, 200 OK on /callback)
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        try (final OAuthPkce.LoopbackReceiver receiver = new OAuthPkce.LoopbackReceiver()) {
+            assert receiver.getPort() > 0 && receiver.getPort() == receiver.port();
+            assert receiver.getRedirectUri().equals(OAuthPkce.loopbackRedirectUri(receiver.getPort()));
+            assert receiver.redirectUri().equals(receiver.getRedirectUri());
+
+            Future<String> callbackFuture = exec.submit(new Callable<String>() {
+                @Override
+                public String call() throws Exception {
+                    return receiver.awaitCallback(5000L);
+                }
+            });
+
+            // 1) Browser noise request -> 404 Not Found
+            String favResp = sendRawHttpGet("127.0.0.1", receiver.getPort(), "/favicon.ico");
+            assert favResp.startsWith("HTTP/1.1 404") : "Expected 404 for /favicon.ico, got: " + favResp;
+
+            // 2) Actual OAuth redirect -> 200 OK HTML + callback URI returned
+            String cbResp = sendRawHttpGet(
+                    "127.0.0.1",
+                    receiver.getPort(),
+                    "/callback?code=sock_code_999&state=" + state);
+            assert cbResp.startsWith("HTTP/1.1 200") : "Expected 200 for /callback, got: " + cbResp;
+            assert cbResp.contains("Authentication complete") || cbResp.contains("complete");
+
+            String capturedUri = callbackFuture.get();
+            assert (receiver.getRedirectUri() + "?code=sock_code_999&state=" + state).equals(capturedUri)
+                    : "Captured URI mismatch: " + capturedUri;
+            assert "sock_code_999".equals(
+                    OAuthPkce.extractAuthCode(capturedUri, state, receiver.getRedirectUri()));
+
+            // 3) Timeout throws IOException when no /callback arrives
+            try {
+                receiver.awaitCallback(60L);
+                throw new AssertionError("Expected LoopbackReceiver timeout IOException");
+            } catch (IOException expected) {
+                // Expected
+            }
+        } finally {
+            exec.shutdownNow();
+        }
+
+        // Token exchange against fake /token server (without and with optional client_secret)
         final AtomicReference<String> seenForm = new AtomicReference<String>("");
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         try {
@@ -97,6 +185,12 @@ public final class DriveAndWebhookTest {
             assert seenForm.get().contains("grant_type=authorization_code");
             assert seenForm.get().contains("code_verifier=" + verifier);
             assert !seenForm.get().contains("client_secret");
+
+            OAuthPkce.TokenResult resWithSecret = OAuthPkce.exchangeCode(
+                    tokenUrl, "test-client-id", "opt-secret-xyz", "auth_code_456", verifier, loopRedirect);
+            assert "ya29.pkce_access".equals(resWithSecret.accessToken);
+            assert seenForm.get().contains("client_secret=opt-secret-xyz");
+            assert seenForm.get().contains("redirect_uri=");
         } finally {
             server.stop(0);
         }
@@ -319,6 +413,132 @@ public final class DriveAndWebhookTest {
         }
     }
 
+    private static void testDriveConflictMergeAndOptionalSecret() throws Exception {
+        final AtomicReference<String> lastTokenForm = new AtomicReference<String>("");
+        final AtomicReference<String> mergedUpload = new AtomicReference<String>("");
+        final String remoteJsonl = "{\"v\":1,\"id\":\"remote_1\",\"ts_ms\":100}\n"
+                + "{\"v\":1,\"id\":\"shared_2\",\"ts_ms\":200}\n";
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            final String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            server.createContext("/token", new HttpHandler() {
+                @Override
+                public void handle(HttpExchange ex) throws IOException {
+                    lastTokenForm.set(new String(readAll(ex.getRequestBody()), StandardCharsets.UTF_8));
+                    sendJson(ex, 200, MiniJson.obj("access_token", "tok_cs", "expires_in", Integer.valueOf(3600)));
+                }
+            });
+            server.createContext("/drive/v3/files", new HttpHandler() {
+                @Override
+                public void handle(HttpExchange ex) throws IOException {
+                    String method = ex.getRequestMethod();
+                    String path = ex.getRequestURI().getPath();
+                    if ("GET".equals(method) && path.equals("/drive/v3/files")) {
+                        sendJson(ex, 200, MiniJson.obj("files",
+                                Collections.singletonList(Collections.singletonMap("id", "existing_day_id"))));
+                        return;
+                    }
+                    if ("GET".equals(method) && path.equals("/drive/v3/files/existing_day_id")) {
+                        byte[] data = remoteJsonl.getBytes(StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, data.length);
+                        try (OutputStream os = ex.getResponseBody()) {
+                            os.write(data);
+                        }
+                        return;
+                    }
+                    sendJson(ex, 404, MiniJson.obj("error", "not_found"));
+                }
+            });
+            server.createContext("/upload/drive/v3/files", new HttpHandler() {
+                @Override
+                public void handle(HttpExchange ex) throws IOException {
+                    readAll(ex.getRequestBody());
+                    String path = ex.getRequestURI().getPath();
+                    if (path.endsWith("/existing_day_id")) {
+                        ex.getResponseHeaders().add("Location", baseUrl + "/resumable/merged_upd");
+                        sendJson(ex, 200, "{}");
+                    } else {
+                        sendJson(ex, 409, MiniJson.obj("error", "conflict"));
+                    }
+                }
+            });
+            server.createContext("/resumable/merged_upd", new HttpHandler() {
+                @Override
+                public void handle(HttpExchange ex) throws IOException {
+                    mergedUpload.set(new String(readAll(ex.getRequestBody()), StandardCharsets.UTF_8));
+                    sendJson(ex, 200, MiniJson.obj("id", "existing_day_id"));
+                }
+            });
+            server.start();
+
+            // 1) Optional clientSecret omitted vs included in DriveClient refresh
+            DriveClient noSecretClient = new DriveClient(baseUrl, baseUrl + "/token", "rt_1", "cid_1");
+            noSecretClient.refreshAccessToken();
+            assert !lastTokenForm.get().contains("client_secret");
+
+            DriveClient secretClient = new DriveClient(baseUrl, baseUrl + "/token", "rt_1", "cid_1", "sec_val_99");
+            secretClient.refreshAccessToken();
+            assert lastTokenForm.get().contains("client_secret=sec_val_99");
+
+            // 2) 409 Conflict -> findFile -> downloadFile -> mergeJsonlById -> startUpdate -> put
+            List<String> localLines = Arrays.asList(
+                    "{\"v\":1,\"id\":\"shared_2\",\"ts_ms\":200}",
+                    "{\"v\":1,\"id\":\"local_3\",\"ts_ms\":300}"
+            );
+            byte[] localPayload = DriveRules.jsonl(localLines);
+            try {
+                secretClient.startCreate("new_id", "ev_folder", "2026-12-30.jsonl",
+                        "application/x-ndjson", localPayload.length);
+                throw new AssertionError("Expected 409 Conflict on startCreate");
+            } catch (DriveException ce) {
+                assert ce.isConflict();
+                String existingId = secretClient.findFile("ev_folder", "2026-12-30.jsonl");
+                assert "existing_day_id".equals(existingId);
+                String downloaded = new String(secretClient.downloadFile(existingId), StandardCharsets.UTF_8);
+                String merged = DriveRules.mergeJsonlById(downloaded, localLines);
+                byte[] mergedBytes = merged.getBytes(StandardCharsets.UTF_8);
+                String updUri = secretClient.startUpdate(existingId, "application/x-ndjson", mergedBytes.length);
+                long putRes = secretClient.put(
+                        updUri, new ByteArrayInputStream(mergedBytes), mergedBytes.length, 0L, 0);
+                assert putRes == -1L;
+            }
+            String expected = "{\"v\":1,\"id\":\"remote_1\",\"ts_ms\":100}\n"
+                    + "{\"v\":1,\"id\":\"shared_2\",\"ts_ms\":200}\n"
+                    + "{\"v\":1,\"id\":\"local_3\",\"ts_ms\":300}\n";
+            assert expected.equals(mergedUpload.get()) : "Merged upload mismatch: " + mergedUpload.get();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void testWebhookLoopbackCleartextGuard() {
+        assert "https://hooks.example.org/naru".equals(
+                WebhookClient.validateWebhookUrl("  https://hooks.example.org/naru  "));
+        assert "http://127.0.0.1:8080/hook".equals(
+                WebhookClient.validateWebhookUrl("http://127.0.0.1:8080/hook"));
+        assert "http://localhost:8080/hook".equals(
+                WebhookClient.validateWebhookUrl("http://localhost:8080/hook"));
+        assert "http://[::1]:8080/hook".equals(
+                WebhookClient.validateWebhookUrl("http://[::1]:8080/hook"));
+
+        String[] rejected = new String[]{
+                "http://example.com/hook",
+                "http://203.0.113.10:8080/hook",
+                "http://198.51.100.2/hook",
+                "ftp://127.0.0.1/hook",
+                "https://"
+        };
+        for (String bad : rejected) {
+            try {
+                WebhookClient.validateWebhookUrl(bad);
+                throw new AssertionError("Expected rejection for webhook URL: " + bad);
+            } catch (IllegalArgumentException expected) {
+                // Expected
+            }
+        }
+    }
+
     private static void testWebhookClientFormattingAndRateLimits() throws Exception {
         String longBody = repeatChar('x', 2450) + " RRN 900101-1234567 OTP 482910";
         WebhookClient.WebhookEvent ev1 = new WebhookClient.WebhookEvent(
@@ -470,6 +690,23 @@ public final class DriveAndWebhookTest {
             reassembled.append(content);
         }
         assert reassembled.toString().contains("\uD83D\uDE00");
+    }
+
+    private static String sendRawHttpGet(String host, int port, String target) throws IOException {
+        try (Socket sock = new Socket(host, port)) {
+            sock.setSoTimeout(3000);
+            OutputStream out = sock.getOutputStream();
+            String req = "GET " + target + " HTTP/1.1\r\nHost: " + host + ":" + port + "\r\nConnection: close\r\n\r\n";
+            out.write(req.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            BufferedReader br = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line).append('\n');
+            }
+            return sb.toString();
+        }
     }
 
     private static String repeatChar(char c, int count) {

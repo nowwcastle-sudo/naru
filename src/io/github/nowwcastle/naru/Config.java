@@ -30,9 +30,12 @@ public final class Config {
     private static final String K_NARU_KEY = "naru_key";
 
     private static final String K_CUSTOM_CLIENT_ID = "custom_client_id";
+    private static final String K_CUSTOM_CLIENT_SECRET = "custom_client_secret";
+    private static final String K_OAUTH_REDIRECT_MODE = "oauth_redirect_mode";
     private static final String K_PKCE_VERIFIER = "pkce_code_verifier";
     private static final String K_PKCE_STATE = "pkce_state";
     private static final String K_PKCE_CLIENT_ID = "pkce_client_id";
+    private static final String K_PKCE_REDIRECT_URI = "pkce_redirect_uri";
 
     private static final String K_DRIVE_REFRESH = "drive_refresh_token";
     private static final String K_DRIVE_EMAIL = "drive_email";
@@ -55,6 +58,7 @@ public final class Config {
     private static final String K_WEBHOOK_TAG_FILTERS = "webhook_tag_filters_json";
 
     private static final Object KEY_LOCK = new Object();
+    private static volatile Boolean cachedIsFull;
 
     private Config() {}
 
@@ -63,26 +67,37 @@ public final class Config {
     }
 
     public static boolean isFullVariant(Context c) {
-        if (!BuildConfig.IS_FULL || c == null) {
+        Boolean cached = cachedIsFull;
+        if (cached != null) {
+            return cached.booleanValue();
+        }
+        if (!BuildConfig.IS_FULL) {
+            cachedIsFull = Boolean.FALSE;
             return false;
         }
+        if (c == null) {
+            return false;
+        }
+        boolean found = false;
         try {
-            PackageManager pm = c.getApplicationContext().getPackageManager();
-            String pkg = c.getApplicationContext().getPackageName();
+            Context app = c.getApplicationContext();
+            PackageManager pm = app.getPackageManager();
+            String pkg = app.getPackageName();
             PackageInfo pi = getPackageInfoWithPermissions(pm, pkg);
             String[] perms = pi == null ? null : pi.requestedPermissions;
-            if (perms == null) {
-                return false;
-            }
-            for (String p : perms) {
-                if (Manifest.permission.RECEIVE_SMS.equals(p)) {
-                    return true;
+            if (perms != null) {
+                for (String p : perms) {
+                    if (Manifest.permission.RECEIVE_SMS.equals(p)) {
+                        found = true;
+                        break;
+                    }
                 }
             }
         } catch (Exception ignored) {
-            // Fall through to false.
+            found = false;
         }
-        return false;
+        cachedIsFull = Boolean.valueOf(found);
+        return found;
     }
 
     @SuppressWarnings("deprecation")
@@ -219,6 +234,34 @@ public final class Config {
         prefs(c).edit().putString(K_CUSTOM_CLIENT_ID, val).apply();
     }
 
+    public static String customClientSecret(Context c) {
+        String s = prefs(c).getString(K_CUSTOM_CLIENT_SECRET, "");
+        return s == null ? "" : s.trim();
+    }
+
+    public static void setCustomClientSecret(Context c, String clientSecret) {
+        String val = clientSecret == null ? "" : clientSecret.trim();
+        prefs(c).edit().putString(K_CUSTOM_CLIENT_SECRET, val).apply();
+    }
+
+    public static String oauthRedirectMode(Context c) {
+        return normalizeRedirectMode(prefs(c).getString(K_OAUTH_REDIRECT_MODE, OAuthPkce.REDIRECT_MODE_LOOPBACK));
+    }
+
+    public static void setOauthRedirectMode(Context c, String mode) {
+        prefs(c).edit().putString(K_OAUTH_REDIRECT_MODE, normalizeRedirectMode(mode)).apply();
+    }
+
+    private static String normalizeRedirectMode(String mode) {
+        if (OAuthPkce.REDIRECT_MODE_CUSTOM.equals(mode)) {
+            return OAuthPkce.REDIRECT_MODE_CUSTOM;
+        }
+        if (OAuthPkce.REDIRECT_MODE_REVERSE.equals(mode)) {
+            return OAuthPkce.REDIRECT_MODE_REVERSE;
+        }
+        return OAuthPkce.REDIRECT_MODE_LOOPBACK;
+    }
+
     public static String effectiveClientId(Context c) {
         String custom = customClientId(c);
         if (!custom.isEmpty()) {
@@ -228,10 +271,22 @@ public final class Config {
     }
 
     public static void savePkcePending(Context c, String verifier, String state, String clientId) {
+        savePkcePending(c, verifier, state, clientId, OAuthPkce.REDIRECT_URI);
+    }
+
+    public static void savePkcePending(
+            Context c,
+            String verifier,
+            String state,
+            String clientId,
+            String redirectUri) {
+        String effectiveRedirect = (redirectUri == null || redirectUri.trim().isEmpty())
+                ? OAuthPkce.REDIRECT_URI : redirectUri.trim();
         prefs(c).edit()
                 .putString(K_PKCE_VERIFIER, verifier == null ? "" : verifier)
                 .putString(K_PKCE_STATE, state == null ? "" : state)
                 .putString(K_PKCE_CLIENT_ID, clientId == null ? "" : clientId)
+                .putString(K_PKCE_REDIRECT_URI, effectiveRedirect)
                 .commit();
     }
 
@@ -247,11 +302,17 @@ public final class Config {
         return prefs(c).getString(K_PKCE_CLIENT_ID, "");
     }
 
+    public static String pkceRedirectUri(Context c) {
+        String s = prefs(c).getString(K_PKCE_REDIRECT_URI, OAuthPkce.REDIRECT_URI);
+        return (s == null || s.trim().isEmpty()) ? OAuthPkce.REDIRECT_URI : s.trim();
+    }
+
     public static void clearPkcePending(Context c) {
         prefs(c).edit()
                 .remove(K_PKCE_VERIFIER)
                 .remove(K_PKCE_STATE)
                 .remove(K_PKCE_CLIENT_ID)
+                .remove(K_PKCE_REDIRECT_URI)
                 .commit();
     }
 
@@ -439,7 +500,7 @@ public final class Config {
     }
 
     public static DriveClient newDriveClient(Context c) {
-        return new DriveClient(driveRefreshToken(c), effectiveClientId(c));
+        return new DriveClient(driveRefreshToken(c), effectiveClientId(c), customClientSecret(c));
     }
 
     private static Set<String> cleanSet(Set<String> src) {

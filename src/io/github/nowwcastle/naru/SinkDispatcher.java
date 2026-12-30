@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -59,6 +60,7 @@ public final class SinkDispatcher {
         boolean running;
         boolean pendingReschedule;
         long pendingDelayMs = Long.MAX_VALUE;
+        Runnable pendingTask;
         long notBeforeMs;
         int attempts;
         ScheduledFuture<?> future;
@@ -146,17 +148,13 @@ public final class SinkDispatcher {
 
     public static void ensureDriveKitAsync(Context c) {
         final Context app = c.getApplicationContext();
-        DRIVE_EVENTS_LANE.exec.execute(new Runnable() {
+        if (!DRIVE_SINK.isEnabled(app)) {
+            return;
+        }
+        scheduleLane(app, DRIVE_EVENTS_LANE, 0L, new Runnable() {
             @Override
             public void run() {
-                if (!DRIVE_SINK.isEnabled(app)) {
-                    return;
-                }
-                try {
-                    DRIVE_SINK.ensureDriveKit(app);
-                } catch (Exception ignored) {
-                    // Will retry naturally on next Drive flush.
-                }
+                drainDriveEvents(app);
             }
         });
     }
@@ -205,10 +203,12 @@ public final class SinkDispatcher {
             if (lane.running) {
                 lane.pendingReschedule = true;
                 lane.pendingDelayMs = Math.min(lane.pendingDelayMs, clampedDelay);
+                lane.pendingTask = task;
                 return;
             }
             lane.pendingReschedule = false;
             lane.pendingDelayMs = Long.MAX_VALUE;
+            lane.pendingTask = null;
             long backoffDelay = Math.max(0L, lane.notBeforeMs - now);
             effectiveDelay = Math.max(clampedDelay, backoffDelay);
             if (lane.future != null) {
@@ -218,13 +218,20 @@ public final class SinkDispatcher {
             if (effectiveDelay <= 0L) {
                 lane.running = true;
                 cancelAlarm(c, lane);
-                lane.exec.execute(wrapWithWakeLock(c, lane, task));
+                final PowerManager.WakeLock wl = acquireWakeLock(c, lane);
+                try {
+                    lane.exec.execute(wrapWithWakeLock(c, lane, task, wl));
+                } catch (RejectedExecutionException rex) {
+                    lane.running = false;
+                    releaseWakeLock(wl);
+                }
                 return;
             }
             setAlarm(c, lane, now + effectiveDelay);
             lane.future = SCHEDULER.schedule(new Runnable() {
                 @Override
                 public void run() {
+                    final PowerManager.WakeLock wl;
                     synchronized (lane.lock) {
                         if (lane.running) {
                             return;
@@ -233,49 +240,76 @@ public final class SinkDispatcher {
                         lane.future = null;
                         lane.pendingReschedule = false;
                         lane.pendingDelayMs = Long.MAX_VALUE;
+                        lane.pendingTask = null;
+                        wl = acquireWakeLock(c, lane);
                     }
-                    lane.exec.execute(wrapWithWakeLock(c, lane, task));
+                    try {
+                        lane.exec.execute(wrapWithWakeLock(c, lane, task, wl));
+                    } catch (RejectedExecutionException rex) {
+                        synchronized (lane.lock) {
+                            lane.running = false;
+                        }
+                        releaseWakeLock(wl);
+                    }
                 }
             }, effectiveDelay, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private static PowerManager.WakeLock acquireWakeLock(Context c, Lane lane) {
+        PowerManager.WakeLock wl = null;
+        try {
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, lane.wakeTag);
+                wl.setReferenceCounted(false);
+                wl.acquire(lane.wakeTimeoutMs);
+            }
+        } catch (Exception ignored) {
+            wl = null;
+        }
+        return wl;
+    }
+
+    private static void releaseWakeLock(PowerManager.WakeLock wl) {
+        if (wl != null) {
+            try {
+                if (wl.isHeld()) {
+                    wl.release();
+                }
+            } catch (Exception ignored) {
+                // Ignore wake lock release errors.
+            }
         }
     }
 
     private static Runnable wrapWithWakeLock(
             final Context c,
             final Lane lane,
-            final Runnable task) {
+            final Runnable task,
+            final PowerManager.WakeLock wl) {
         return new Runnable() {
             @Override
             public void run() {
-                PowerManager.WakeLock wl = null;
                 try {
-                    PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
-                    if (pm != null) {
-                        wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, lane.wakeTag);
-                        wl.setReferenceCounted(false);
-                        wl.acquire(lane.wakeTimeoutMs);
-                    }
                     task.run();
                 } finally {
                     boolean doReschedule;
                     long rescheduleDelay;
+                    Runnable nextTask;
                     synchronized (lane.lock) {
                         lane.running = false;
                         doReschedule = lane.pendingReschedule;
                         rescheduleDelay = lane.pendingDelayMs;
+                        nextTask = lane.pendingTask != null ? lane.pendingTask : task;
                         lane.pendingReschedule = false;
                         lane.pendingDelayMs = Long.MAX_VALUE;
-                    }
-                    if (wl != null && wl.isHeld()) {
-                        try {
-                            wl.release();
-                        } catch (Exception ignored) {
-                            // Ignore wake lock release errors.
-                        }
+                        lane.pendingTask = null;
                     }
                     if (doReschedule) {
-                        scheduleLane(c, lane, rescheduleDelay, task);
+                        scheduleLane(c, lane, rescheduleDelay, nextTask);
                     }
+                    releaseWakeLock(wl);
                     BridgeService.refresh(c);
                 }
             }
@@ -288,6 +322,7 @@ public final class SinkDispatcher {
         }
         OutboxStore db = OutboxStore.get(c);
         try {
+            DRIVE_SINK.ensureDriveKit(c);
             while (DRIVE_SINK.isEnabled(c)) {
                 List<OutboxStore.EventRow> batch = db.readBatchForSink(DRIVE_SINK.id(), DRIVE_BATCH_LIMIT);
                 if (batch.isEmpty()) {

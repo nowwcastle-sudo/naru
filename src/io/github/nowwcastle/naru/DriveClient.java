@@ -41,6 +41,7 @@ public final class DriveClient {
     private final String tokenUrl;
     private final String refreshToken;
     private final String clientId;
+    private final String clientSecret;
     private final ArrayDeque<String> idPool = new ArrayDeque<String>();
 
     private String accessToken;
@@ -59,30 +60,55 @@ public final class DriveClient {
     }
 
     public DriveClient(String refreshToken, String clientId) {
-        this(DEFAULT_API_BASE, DEFAULT_TOKEN_URL, refreshToken, clientId);
+        this(DEFAULT_API_BASE, DEFAULT_TOKEN_URL, refreshToken, clientId, "");
+    }
+
+    public DriveClient(String refreshToken, String clientId, String clientSecret) {
+        this(DEFAULT_API_BASE, DEFAULT_TOKEN_URL, refreshToken, clientId, clientSecret);
     }
 
     public DriveClient(String apiBase, String tokenUrl, String refreshToken, String clientId) {
+        this(apiBase, tokenUrl, refreshToken, clientId, "");
+    }
+
+    public DriveClient(
+            String apiBase,
+            String tokenUrl,
+            String refreshToken,
+            String clientId,
+            String clientSecret) {
         this.apiBase = stripTrailingSlash(apiBase == null || apiBase.trim().isEmpty() ? DEFAULT_API_BASE : apiBase.trim());
         this.tokenUrl = (tokenUrl == null || tokenUrl.trim().isEmpty()) ? DEFAULT_TOKEN_URL : tokenUrl.trim();
         this.refreshToken = refreshToken == null ? "" : refreshToken;
         this.clientId = clientId == null ? "" : clientId;
+        this.clientSecret = clientSecret == null ? "" : clientSecret.trim();
     }
 
     public TokenResponse refreshAccessToken() throws IOException {
-        return refreshAccessToken(this.refreshToken, this.clientId);
+        return refreshAccessToken(this.refreshToken, this.clientId, this.clientSecret);
     }
 
     public TokenResponse refreshAccessToken(String refreshToken, String clientId) throws IOException {
+        return refreshAccessToken(refreshToken, clientId, this.clientSecret);
+    }
+
+    public TokenResponse refreshAccessToken(
+            String refreshToken,
+            String clientId,
+            String clientSecret) throws IOException {
         if (refreshToken == null || refreshToken.trim().isEmpty()
                 || clientId == null || clientId.trim().isEmpty()) {
             throw new DriveException(401, "missing refresh_token or client_id", 0L);
         }
-        String form = "grant_type=refresh_token"
-                + "&client_id=" + urlEnc(clientId.trim())
-                + "&refresh_token=" + urlEnc(refreshToken.trim());
+        StringBuilder form = new StringBuilder();
+        form.append("grant_type=refresh_token")
+                .append("&client_id=").append(urlEnc(clientId.trim()))
+                .append("&refresh_token=").append(urlEnc(refreshToken.trim()));
+        if (clientSecret != null && !clientSecret.trim().isEmpty()) {
+            form.append("&client_secret=").append(urlEnc(clientSecret.trim()));
+        }
         Reply r = exchange(open("POST", tokenUrl), "application/x-www-form-urlencoded; charset=UTF-8",
-                form.getBytes(StandardCharsets.UTF_8));
+                form.toString().getBytes(StandardCharsets.UTF_8));
         if (r.status == 400 || r.status == 401) {
             throw new DriveException(401, extractErrorReason(r.body, "invalid_grant"), 0L);
         }
@@ -355,9 +381,8 @@ public final class DriveClient {
                 }
             }
             return new RawReply(status, bytes, EventRules.retryAfterMs(http.getHeaderField("Retry-After")));
-        } catch (IOException e) {
+        } finally {
             http.disconnect();
-            throw e;
         }
     }
 
@@ -365,7 +390,7 @@ public final class DriveClient {
         if (accessToken == null
                 || accessToken.equals(stale)
                 || System.currentTimeMillis() >= expiresAtMs - TOKEN_SKEW_MS) {
-            refreshAccessToken(this.refreshToken, this.clientId);
+            refreshAccessToken(this.refreshToken, this.clientId, this.clientSecret);
         }
         return accessToken;
     }
@@ -388,38 +413,39 @@ public final class DriveClient {
                 if (contentType != null) {
                     http.setRequestProperty("Content-Type", contentType);
                 }
-                http.getOutputStream().write(body);
+                try (OutputStream out = http.getOutputStream()) {
+                    out.write(body);
+                }
             }
             return readReply(http);
-        } catch (IOException e) {
+        } finally {
             http.disconnect();
-            throw e;
         }
     }
 
     private static Reply streamUpload(HttpURLConnection http, InputStream in, long len, byte[] buf)
             throws IOException {
         try {
-            OutputStream out = http.getOutputStream();
-            long left = len;
-            while (left > 0L) {
-                int r;
-                try {
-                    r = in.read(buf, 0, (int) Math.min(buf.length, left));
-                } catch (IOException e) {
-                    throw new DriveException(DriveException.LOCAL, "local read failed: " + e.getMessage(), 0L);
+            try (OutputStream out = http.getOutputStream()) {
+                long left = len;
+                while (left > 0L) {
+                    int r;
+                    try {
+                        r = in.read(buf, 0, (int) Math.min(buf.length, left));
+                    } catch (IOException e) {
+                        throw new DriveException(DriveException.LOCAL, "local read failed: " + e.getMessage(), 0L);
+                    }
+                    if (r < 0) {
+                        throw new DriveException(DriveException.LOCAL, "input stream shrank unexpectedly", 0L);
+                    }
+                    out.write(buf, 0, r);
+                    left -= r;
                 }
-                if (r < 0) {
-                    throw new DriveException(DriveException.LOCAL, "input stream shrank unexpectedly", 0L);
-                }
-                out.write(buf, 0, r);
-                left -= r;
+                out.flush();
             }
-            out.flush();
             return readReply(http);
-        } catch (IOException e) {
+        } finally {
             http.disconnect();
-            throw e;
         }
     }
 

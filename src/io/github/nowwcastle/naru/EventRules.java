@@ -53,6 +53,7 @@ public final class EventRules {
 
     public static final List<String> DEFAULT_TAGS = Collections.unmodifiableList(
             new ArrayList<String>(Arrays.asList(
+                    "otp",
                     "payment",
                     "delivery",
                     "chat",
@@ -62,8 +63,64 @@ public final class EventRules {
             ))
     );
 
+    private static final String[] OTP_CHANNEL_HINTS = {
+            "otp", "2fa", "auth", "verify", "verification", "passcode", "security_code"
+    };
+    private static final String[] OTP_KEYWORDS = {
+            "인증번호", "인증코드", "본인인증", "보안코드", "일회용 비밀번호", "일회용비밀번호", "확인코드",
+            "verification code", "one-time password", "one-time code", "2fa", "passcode", "otp", "security code"
+    };
+    private static final String[] PAYMENT_CHANNEL_HINTS = {
+            "payment", "pay", "card", "bank", "billing", "finance", "transaction", "account"
+    };
+    private static final String[] PAYMENT_KEYWORDS = {
+            "결제", "승인", "취소승인", "입금", "출금", "이체", "계좌", "잔액", "청구서", "카드", "송금", "납부",
+            "payment", "paid", "charged", "transaction", "deposit", "withdrawal", "invoice", "receipt", "billing", "purchase"
+    };
+    private static final String[] DELIVERY_CHANNEL_HINTS = {
+            "delivery", "shipping", "parcel", "courier", "logistics", "order_status"
+    };
+    private static final String[] DELIVERY_KEYWORDS = {
+            "배송", "택배", "운송장", "송장번호", "출고", "배달", "수령", "집하", "로켓배송",
+            "delivery", "delivered", "shipped", "shipping", "parcel", "tracking", "courier", "out for delivery", "package arrived"
+    };
+    private static final String[] PROMO_CHANNEL_HINTS = {
+            "promo", "promotion", "marketing", "ad", "ads", "event", "coupon", "benefit", "newsletter", "recommend"
+    };
+    private static final String[] PROMO_KEYWORDS = {
+            "(광고)", "[광고]", "광고", "할인", "쿠폰", "특가", "프로모션", "세일", "혜택", "적립", "이벤트", "기획전",
+            "promo", "promotion", "discount", "coupon", "sale", "special offer", "deal", "cashback"
+    };
+    private static final String[] SYSTEM_CHANNEL_HINTS = {
+            "system", "sys", "service", "foreground", "sync", "backup", "update", "status", "alert_system"
+    };
+    private static final String[] SYSTEM_KEYWORDS = {
+            "시스템", "업데이트", "동기화", "백업", "배터리", "저장공간", "권한", "다운로드 완료", "보안 업데이트",
+            "system", "update available", "software update", "syncing", "backup complete", "foreground service", "low battery"
+    };
+    private static final String[] CHAT_CHANNEL_HINTS = {
+            "chat", "talk", "dm", "direct", "direct_message", "group_chat",
+            "message_channel", "messages_channel", "kakao", "telegram", "slack", "discord", "line"
+    };
+    private static final String[] CHAT_KEYWORDS = {
+            "새 메시지", "메시지", "답장", "채팅", "대화", "쪽지", "멘션", "사진을 보냈습니다", "동영상을 보냈습니다",
+            "new message", "replied", "mentioned you", "sent a photo", "sent a message", "direct message", "group chat"
+    };
+
     private static final DateTimeFormatter DAY_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US);
+
+    public static final class MessageEntry {
+        public final String sender;
+        public final String text;
+        public final long tsMs;
+
+        public MessageEntry(String sender, String text, long tsMs) {
+            this.sender = safe(sender).trim();
+            this.text = safe(text).trim();
+            this.tsMs = tsMs;
+        }
+    }
 
     private EventRules() {}
 
@@ -86,29 +143,186 @@ public final class EventRules {
         return safe(pkg) + "|" + safe(channelId) + "|" + safe(sender);
     }
 
+    public static String channelWildcardKey(String pkg, String channelId) {
+        return safe(pkg) + "|" + safe(channelId) + "|*";
+    }
+
     public static String resolveTag(
             String groupKey,
             String category,
             String title,
             String body,
             Map<String, String> overrides) {
-        if (overrides != null && groupKey != null) {
-            String override = overrides.get(groupKey);
-            if (override != null) {
-                String trimmed = override.trim();
-                if (!trimmed.isEmpty()) {
-                    return trimmed;
+        String pkg = "";
+        String channelId = "";
+        String sender = "";
+        if (groupKey != null) {
+            int first = groupKey.indexOf('|');
+            if (first < 0) {
+                pkg = groupKey;
+            } else {
+                pkg = groupKey.substring(0, first);
+                int second = groupKey.indexOf('|', first + 1);
+                if (second < 0) {
+                    channelId = groupKey.substring(first + 1);
+                } else {
+                    channelId = groupKey.substring(first + 1, second);
+                    sender = groupKey.substring(second + 1);
                 }
             }
         }
+        return resolveTag(pkg, channelId, sender, category, title, body, overrides);
+    }
+
+    public static String resolveTag(
+            String pkg,
+            String channelId,
+            String sender,
+            String category,
+            String title,
+            String body,
+            Map<String, String> overrides) {
+        if (overrides != null) {
+            String exact = lookupOverride(overrides, groupKey(pkg, channelId, sender));
+            if (exact != null) {
+                return exact;
+            }
+            String wildcard = lookupOverride(overrides, channelWildcardKey(pkg, channelId));
+            if (wildcard != null) {
+                return wildcard;
+            }
+        }
+
         String cat = category == null ? "" : category.trim().toLowerCase(Locale.US);
+        String chan = channelId == null ? "" : channelId.trim().toLowerCase(Locale.US);
+        String combined = (safe(title) + "\n" + safe(body)).toLowerCase(Locale.US);
+
+        if (containsChannelHint(chan, OTP_CHANNEL_HINTS) || containsAny(combined, OTP_KEYWORDS)) {
+            return "otp";
+        }
         if ("sys".equals(cat) || "progress".equals(cat) || "transport".equals(cat) || "service".equals(cat)) {
             return "system";
         }
         if ("promo".equals(cat)) {
             return "promo";
         }
+        if (containsChannelHint(chan, PAYMENT_CHANNEL_HINTS) || containsAny(combined, PAYMENT_KEYWORDS)) {
+            return "payment";
+        }
+        if (containsChannelHint(chan, DELIVERY_CHANNEL_HINTS) || containsAny(combined, DELIVERY_KEYWORDS)) {
+            return "delivery";
+        }
+        if (containsChannelHint(chan, PROMO_CHANNEL_HINTS) || containsAny(combined, PROMO_KEYWORDS)) {
+            return "promo";
+        }
+        if (containsChannelHint(chan, SYSTEM_CHANNEL_HINTS) || containsAny(combined, SYSTEM_KEYWORDS)) {
+            return "system";
+        }
+        // category == "msg" must NOT blindly map to "chat" (SmsReceiver uses category="msg").
+        if (containsChannelHint(chan, CHAT_CHANNEL_HINTS) || containsAny(combined, CHAT_KEYWORDS)) {
+            return "chat";
+        }
         return "unclassified";
+    }
+
+    private static String lookupOverride(Map<String, String> overrides, String key) {
+        if (key == null) {
+            return null;
+        }
+        String val = overrides.get(key);
+        if (val != null) {
+            String trimmed = val.trim();
+            if (!trimmed.isEmpty()) {
+                return trimmed;
+            }
+        }
+        return null;
+    }
+
+    private static boolean containsChannelHint(String chan, String[] hints) {
+        if (chan == null || chan.isEmpty() || hints == null) {
+            return false;
+        }
+        for (int i = 0; i < hints.length; i++) {
+            if (hasDelimitedToken(chan, hints[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasDelimitedToken(String text, String token) {
+        if (token == null || token.isEmpty()) {
+            return false;
+        }
+        int from = 0;
+        int len = text.length();
+        int tokLen = token.length();
+        while (from <= len - tokLen) {
+            int idx = text.indexOf(token, from);
+            if (idx < 0) {
+                return false;
+            }
+            int end = idx + tokLen;
+            boolean leftOk = (idx == 0) || !isLowerAlphaNum(text.charAt(idx - 1));
+            boolean rightOk = (end == len) || !isLowerAlphaNum(text.charAt(end));
+            if (leftOk && rightOk) {
+                return true;
+            }
+            from = idx + 1;
+        }
+        return false;
+    }
+
+    private static boolean isLowerAlphaNum(char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+    }
+
+    private static boolean containsAny(String haystack, String[] needles) {
+        if (haystack == null || haystack.isEmpty() || needles == null) {
+            return false;
+        }
+        for (int i = 0; i < needles.length; i++) {
+            if (haystack.indexOf(needles[i]) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static List<MessageEntry> extractMessages(
+            List<MessageEntry> rawMessages,
+            String pkg,
+            String conversationKey,
+            String fallbackSender,
+            long postTimeMs) {
+        List<MessageEntry> out = new ArrayList<MessageEntry>();
+        if (rawMessages == null || rawMessages.isEmpty()) {
+            return out;
+        }
+        long safePostTime = timestamp(postTimeMs, System.currentTimeMillis());
+        String fbSender = safe(fallbackSender).trim();
+        Set<String> seen = new LinkedHashSet<String>();
+        for (int i = 0; i < rawMessages.size(); i++) {
+            MessageEntry raw = rawMessages.get(i);
+            if (raw == null) {
+                continue;
+            }
+            String text = safe(raw.text).trim();
+            if (text.isEmpty()) {
+                continue;
+            }
+            String effSender = safe(raw.sender).trim();
+            if (effSender.isEmpty()) {
+                effSender = fbSender;
+            }
+            long effTs = timestamp(raw.tsMs, safePostTime);
+            String canonical = canonicalIdentityNoti(pkg, conversationKey, effSender, effTs, text);
+            if (seen.add(canonical)) {
+                out.add(new MessageEntry(effSender, text, effTs));
+            }
+        }
+        return out;
     }
 
     public static boolean shouldDrop(String tag, String pkg, Set<String> excludedPackages) {

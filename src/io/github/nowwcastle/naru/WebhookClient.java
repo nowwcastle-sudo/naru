@@ -2,6 +2,7 @@ package io.github.nowwcastle.naru;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -159,22 +160,48 @@ public final class WebhookClient {
             WebhookPreset preset,
             List<WebhookEvent> events,
             long sentMs) throws IOException {
-        if (webhookUrl == null || webhookUrl.trim().isEmpty()) {
-            throw new IllegalArgumentException("webhookUrl must not be empty");
-        }
-        String url = webhookUrl.trim();
-        if (!url.startsWith("https://") && !url.startsWith("http://")) {
-            throw new IllegalArgumentException("Unsupported webhook URL scheme");
-        }
+        String url = validateWebhookUrl(webhookUrl);
         List<String> payloads = formatBatches(preset, events, sentMs);
         for (String payload : payloads) {
             postJson(url, payload);
         }
     }
 
+    static String validateWebhookUrl(String webhookUrl) {
+        if (webhookUrl == null || webhookUrl.trim().isEmpty()) {
+            throw new IllegalArgumentException("webhookUrl must not be empty");
+        }
+        String url = webhookUrl.trim();
+        URI uri;
+        try {
+            uri = URI.create(url);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Malformed webhook URL", e);
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.US);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
+        if ("https".equals(scheme)) {
+            if (host.isEmpty()) {
+                throw new IllegalArgumentException("Webhook URL missing host");
+            }
+            return url;
+        }
+        if ("http".equals(scheme)) {
+            if ("127.0.0.1".equals(host)
+                    || "localhost".equals(host)
+                    || "[::1]".equals(host)
+                    || "::1".equals(host)) {
+                return url;
+            }
+            throw new IllegalArgumentException("Cleartext http:// webhook URL is allowed only for loopback hosts");
+        }
+        throw new IllegalArgumentException("Unsupported webhook URL scheme");
+    }
+
     private static void postJson(String url, String jsonPayload) throws IOException {
+        String validatedUrl = validateWebhookUrl(url);
         byte[] bytes = jsonPayload.getBytes(StandardCharsets.UTF_8);
-        HttpURLConnection http = (HttpURLConnection) URI.create(url).toURL().openConnection();
+        HttpURLConnection http = (HttpURLConnection) URI.create(validatedUrl).toURL().openConnection();
         http.setRequestMethod("POST");
         http.setConnectTimeout(CONNECT_TIMEOUT_MS);
         http.setReadTimeout(READ_TIMEOUT_MS);
@@ -184,7 +211,9 @@ public final class WebhookClient {
         http.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
 
         try {
-            http.getOutputStream().write(bytes);
+            try (OutputStream out = http.getOutputStream()) {
+                out.write(bytes);
+            }
             int status = http.getResponseCode();
             InputStream in = status < 400 ? http.getInputStream() : http.getErrorStream();
             String respBody = "";
@@ -201,9 +230,8 @@ public final class WebhookClient {
                 long retryMs = parseRetryAfterMs(http.getHeaderField("Retry-After"), respBody);
                 throw new DriveException(status, "webhook HTTP " + status + " " + respBody, retryMs);
             }
-        } catch (IOException e) {
+        } finally {
             http.disconnect();
-            throw e;
         }
     }
 

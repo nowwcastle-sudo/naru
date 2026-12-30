@@ -10,6 +10,10 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.Looper;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Low-importance ForegroundService (specialUse on API 34+, untyped on API 29-33)
@@ -19,6 +23,7 @@ public final class BridgeService extends Service {
 
     private static final String CHANNEL_ID = "naru_bridge_status";
     private static final int NOTICE_ID = 2001;
+    private static final ExecutorService REFRESH_EXEC = Executors.newSingleThreadExecutor();
     private static volatile boolean running;
 
     public static void start(Context c) {
@@ -39,7 +44,27 @@ public final class BridgeService extends Service {
         if (c == null || !running) {
             return;
         }
-        Context app = c.getApplicationContext();
+        final Context app = c.getApplicationContext();
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                REFRESH_EXEC.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        postStatusNotification(app);
+                    }
+                });
+            } catch (RejectedExecutionException ignored) {
+                // Best-effort status notification refresh.
+            }
+            return;
+        }
+        postStatusNotification(app);
+    }
+
+    private static void postStatusNotification(Context app) {
+        if (!running) {
+            return;
+        }
         NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(NOTICE_ID, buildNotification(app));

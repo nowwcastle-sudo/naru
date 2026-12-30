@@ -7,10 +7,12 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -145,6 +147,77 @@ public final class DriveRules {
             return new byte[0];
         }
         return (String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8);
+    }
+
+    public static Set<String> extractJsonlIds(String jsonl) {
+        Set<String> ids = new HashSet<String>();
+        if (jsonl == null || jsonl.isEmpty()) {
+            return ids;
+        }
+        String[] lines = jsonl.split("\\r?\\n");
+        for (String raw : lines) {
+            if (raw == null) {
+                continue;
+            }
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            try {
+                Map<String, Object> obj = MiniJson.parseObject(trimmed);
+                String id = MiniJson.str(obj, "id", "");
+                if (id != null && !id.isEmpty()) {
+                    ids.add(id);
+                }
+            } catch (IllegalArgumentException ignored) {
+                // Skip invalid JSONL lines.
+            }
+        }
+        return ids;
+    }
+
+    public static String mergeJsonlById(String existingJsonl, List<String> newDriveLines) {
+        List<String> merged = new ArrayList<String>();
+        Set<String> seenIds = new HashSet<String>();
+        if (existingJsonl != null && !existingJsonl.isEmpty()) {
+            String[] lines = existingJsonl.split("\\r?\\n");
+            for (String raw : lines) {
+                addValidLineIfUnique(raw, seenIds, merged);
+            }
+        }
+        if (newDriveLines != null) {
+            for (String raw : newDriveLines) {
+                addValidLineIfUnique(raw, seenIds, merged);
+            }
+        }
+        if (merged.isEmpty()) {
+            return "";
+        }
+        return String.join("\n", merged) + "\n";
+    }
+
+    private static void addValidLineIfUnique(
+            String raw,
+            Set<String> seenIds,
+            List<String> out) {
+        if (raw == null) {
+            return;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return;
+        }
+        Map<String, Object> obj;
+        try {
+            obj = MiniJson.parseObject(trimmed);
+        } catch (IllegalArgumentException ignored) {
+            return;
+        }
+        String id = MiniJson.str(obj, "id", "");
+        if (id != null && !id.isEmpty() && !seenIds.add(id)) {
+            return;
+        }
+        out.add(MiniJson.oneLine(trimmed));
     }
 
     public static String mime(String name) {

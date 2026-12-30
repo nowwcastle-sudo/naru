@@ -12,9 +12,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -64,10 +67,11 @@ public final class GoogleDriveSink implements StorageSink {
     private DriveClient getClient(Context c) {
         String rt = Config.driveRefreshToken(c);
         String cid = Config.effectiveClientId(c);
-        String key = cid + "\n" + rt;
+        String cs = Config.customClientSecret(c);
+        String key = cid + "\n" + cs + "\n" + rt;
         synchronized (clientLock) {
             if (cachedClient == null || !cachedTokenKey.equals(key)) {
-                cachedClient = new DriveClient(rt, cid);
+                cachedClient = new DriveClient(rt, cid, cs);
                 cachedTokenKey = key;
             }
             return cachedClient;
@@ -222,7 +226,7 @@ public final class GoogleDriveSink implements StorageSink {
                 OutboxStore.DayFileRow df = db.dayFile(dayKey);
                 String fileId = df == null ? "" : EventRules.safe(df.fileId);
                 int created = df == null ? 0 : df.created;
-                String cachedJsonl = df == null ? "" : EventRules.safe(df.cachedJsonl);
+                String cachedJsonl = df == null ? null : df.cachedJsonl;
                 long syncedSeq = df == null ? 0L : df.syncedSeq;
 
                 if (fileId.isEmpty()) {
@@ -239,23 +243,25 @@ public final class GoogleDriveSink implements StorageSink {
                         cachedJsonl = "";
                         syncedSeq = 0L;
                     }
+                } else if (cachedJsonl == null) {
+                    if (created == 1) {
+                        byte[] existing = client.downloadFile(fileId);
+                        cachedJsonl = new String(existing, StandardCharsets.UTF_8);
+                    } else {
+                        cachedJsonl = "";
+                    }
                 }
 
-                StringBuilder sb = new StringBuilder(cachedJsonl);
-                if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') {
-                    sb.append('\n');
-                }
-
+                Set<String> existingIds = DriveRules.extractJsonlIds(cachedJsonl);
+                List<String> newLines = new ArrayList<String>();
                 long dayMaxSeq = syncedSeq;
-                boolean appendedAny = false;
                 for (OutboxStore.EventRow row : dayRows) {
                     if (row.seq <= syncedSeq) {
                         continue;
                     }
-                    String idNeedle = "\"id\":\"" + row.id + "\"";
-                    if (cachedJsonl.indexOf(idNeedle) < 0) {
-                        sb.append(MiniJson.oneLine(row.driveLine)).append('\n');
-                        appendedAny = true;
+                    if (!existingIds.contains(row.id)) {
+                        existingIds.add(row.id);
+                        newLines.add(MiniJson.oneLine(row.driveLine));
                     }
                     if (row.seq > dayMaxSeq) {
                         dayMaxSeq = row.seq;
@@ -263,7 +269,8 @@ public final class GoogleDriveSink implements StorageSink {
                     totalDelivered++;
                 }
 
-                String updatedJsonl = sb.toString();
+                boolean appendedAny = !newLines.isEmpty();
+                String updatedJsonl = DriveRules.mergeJsonlById(cachedJsonl, newLines);
                 if (appendedAny || created == 0) {
                     byte[] payload = updatedJsonl.getBytes(StandardCharsets.UTF_8);
                     String mime = DriveRules.mime(fileName);
@@ -278,6 +285,13 @@ public final class GoogleDriveSink implements StorageSink {
                                 String existingId = client.findFile(eventsFolderId, fileName);
                                 if (existingId != null && !existingId.isEmpty()) {
                                     fileId = existingId;
+                                    byte[] remoteBytes = client.downloadFile(fileId);
+                                    String remoteJsonl = new String(remoteBytes, StandardCharsets.UTF_8);
+                                    List<String> localLines = updatedJsonl.isEmpty()
+                                            ? Collections.<String>emptyList()
+                                            : Arrays.asList(updatedJsonl.split("\\r?\\n"));
+                                    updatedJsonl = DriveRules.mergeJsonlById(remoteJsonl, localLines);
+                                    payload = updatedJsonl.getBytes(StandardCharsets.UTF_8);
                                     String session = client.startUpdate(fileId, mime, payload.length);
                                     client.put(session, new ByteArrayInputStream(payload), payload.length, 0L, 0);
                                     created = 1;
@@ -311,6 +325,31 @@ public final class GoogleDriveSink implements StorageSink {
         }
     }
 
+    private static void enqueueAudioMetaEvent(
+            Context c,
+            OutboxStore db,
+            OutboxStore.AudioUploadRow row,
+            String driveRelPath,
+            boolean encrypted) {
+        Map<String, Object> audioInfo = new LinkedHashMap<String, Object>();
+        audioInfo.put("rel_path", row.relPath);
+        audioInfo.put("drive_rel_path", driveRelPath);
+        audioInfo.put("size_bytes", Long.valueOf(row.size));
+        audioInfo.put("mtime_ms", Long.valueOf(row.mtimeMs));
+        audioInfo.put("encrypted", Boolean.valueOf(encrypted));
+
+        Map<String, Object> extra = new LinkedHashMap<String, Object>();
+        extra.put("audio", audioInfo);
+
+        String canonical = EventRules.canonicalIdentityAudio(row.docUri, row.size, row.mtimeMs);
+        boolean inserted = db.enqueueBuiltEvent(
+                c, row.mtimeMs, "audio_meta", "", "Recordings", "recordings", "service",
+                "", "", extractFileName(row.relPath), driveRelPath, "system", canonical, extra);
+        if (inserted) {
+            SinkDispatcher.onEventQueued(c);
+        }
+    }
+
     @Override
     public void uploadNextAudio(Context c, OutboxStore db) throws IOException {
         long now = System.currentTimeMillis();
@@ -340,6 +379,11 @@ public final class GoogleDriveSink implements StorageSink {
             row.size = meta.size;
             row.mtimeMs = meta.mtimeMs;
             row.sessionUri = null;
+            if (now - meta.mtimeMs < EventRules.STABLE_AGE_MS) {
+                row.nextTryMs = meta.mtimeMs + EventRules.STABLE_AGE_MS;
+                db.updateAudioUpload(row);
+                return;
+            }
         }
 
         boolean encryptAudio = Config.encryptAudio(c);
@@ -458,7 +502,7 @@ public final class GoogleDriveSink implements StorageSink {
             if (e.isNotFound()) {
                 clearCaches(c);
             }
-            if (e.status == 410 || e.isLocalError()) {
+            if (e.isNotFound() || e.status == 410 || e.isLocalError()) {
                 row.sessionUri = null;
             }
             row.attempts++;
@@ -473,41 +517,6 @@ public final class GoogleDriveSink implements StorageSink {
             db.updateAudioUpload(row);
             throw e;
         }
-    }
-
-    private static void enqueueAudioMetaEvent(
-            Context c,
-            OutboxStore db,
-            OutboxStore.AudioUploadRow row,
-            String driveRelPath,
-            boolean encrypted) {
-        Map<String, Object> audioInfo = new LinkedHashMap<String, Object>();
-        audioInfo.put("rel_path", row.relPath);
-        audioInfo.put("drive_rel_path", driveRelPath);
-        audioInfo.put("size_bytes", Long.valueOf(row.size));
-        audioInfo.put("mtime_ms", Long.valueOf(row.mtimeMs));
-        audioInfo.put("encrypted", Boolean.valueOf(encrypted));
-
-        Map<String, Object> extra = new LinkedHashMap<String, Object>();
-        extra.put("audio", audioInfo);
-
-        String canonical = EventRules.canonicalIdentityAudio(row.docUri, row.size, row.mtimeMs);
-        db.enqueueBuiltEvent(
-                c,
-                row.mtimeMs,
-                "audio_meta",
-                "",
-                "Recordings",
-                "recordings",
-                "service",
-                "",
-                "",
-                extractFileName(row.relPath),
-                driveRelPath,
-                "system",
-                canonical,
-                extra
-        );
     }
 
     private static String extractFileName(String relPath) {

@@ -1,8 +1,11 @@
 package io.github.nowwcastle.naru;
 
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -14,6 +17,8 @@ public final class EventRulesTest {
     public static void main(String[] args) {
         testConstants();
         testGroupKeyAndTagResolution();
+        testTwoTierOverridesAndSevenTagClassifier();
+        testMessageExtractionAndDedup();
         testShouldDrop();
         testIsoTimeDayKeyAndClip();
         testRetryDelayAndRetryAfter();
@@ -29,8 +34,14 @@ public final class EventRulesTest {
         assert EventRules.UNCLASSIFIED_MAX_GROUPS == 50 : "max 50 groups";
         assert EventRules.DEFAULT_EXCLUDED_PACKAGES.contains("io.github.nowwcastle.naru");
         assert EventRules.DEFAULT_EXCLUDED_PACKAGES.contains("com.android.systemui");
-        assert EventRules.DEFAULT_TAGS.contains("ignore");
+        assert EventRules.DEFAULT_TAGS.contains("otp");
         assert EventRules.DEFAULT_TAGS.contains("payment");
+        assert EventRules.DEFAULT_TAGS.contains("delivery");
+        assert EventRules.DEFAULT_TAGS.contains("chat");
+        assert EventRules.DEFAULT_TAGS.contains("promo");
+        assert EventRules.DEFAULT_TAGS.contains("system");
+        assert EventRules.DEFAULT_TAGS.contains("ignore");
+        assert EventRules.DEFAULT_TAGS.size() == 7 : "expected 7 default tags";
     }
 
     private static void testGroupKeyAndTagResolution() {
@@ -54,6 +65,112 @@ public final class EventRulesTest {
         assert "promo".equals(EventRules.resolveTag(otherGk, "promo", "t", "b", overrides));
         assert "unclassified".equals(EventRules.resolveTag(otherGk, "msg", "t", "b", overrides));
         assert "unclassified".equals(EventRules.resolveTag(otherGk, null, "t", "b", null));
+    }
+
+    private static void testTwoTierOverridesAndSevenTagClassifier() {
+        String wildcardKey = EventRules.channelWildcardKey("com.bank.app", "alerts");
+        assert "com.bank.app|alerts|*".equals(wildcardKey) : wildcardKey;
+
+        Map<String, String> overrides = new HashMap<String, String>();
+        overrides.put(wildcardKey, "payment");
+        overrides.put(EventRules.groupKey("com.bank.app", "alerts", "MarketingBot"), "ignore");
+
+        // Exact sender override beats channel wildcard, which beats auto-classification
+        assert "ignore".equals(EventRules.resolveTag(
+                "com.bank.app", "alerts", "MarketingBot", "promo", "결제", "인증번호 123456", overrides));
+        // Channel wildcard applies to another sender in same pkg|channel
+        assert "payment".equals(EventRules.resolveTag(
+                "com.bank.app", "alerts", "OtherSender", "promo", "광고", "할인 쿠폰", overrides));
+        // 5-arg overload also delegates to 2-tier lookup
+        assert "payment".equals(EventRules.resolveTag(
+                EventRules.groupKey("com.bank.app", "alerts", "ThirdSender"), "msg", "t", "b", overrides));
+
+        // 7 primary tags auto-classification (KR + EN, hints + keywords)
+        assert "otp".equals(EventRules.resolveTag(
+                "com.auth", "general", "Bank", "msg", "본인인증", "[Web발신] 인증번호 482910", null));
+        assert "otp".equals(EventRules.resolveTag(
+                "com.auth", "2fa_channel", "Auth", null, "Security", "Your verification code is 991200", null));
+
+        assert "payment".equals(EventRules.resolveTag(
+                "com.card", "general", "Card", "msg", "승인안내", "일시불 15,000원 카드 결제 승인", null));
+        assert "payment".equals(EventRules.resolveTag(
+                "com.card", "billing", "Store", null, "Receipt", "Your payment of $12.00 was charged", null));
+
+        assert "delivery".equals(EventRules.resolveTag(
+                "com.shop", "general", "CJ", "msg", "배송안내", "고객님 택배가 배송 완료되었습니다", null));
+        assert "delivery".equals(EventRules.resolveTag(
+                "com.shop", "shipping_updates", "Shop", null, "Order", "Package arrived at front door", null));
+
+        assert "promo".equals(EventRules.resolveTag(
+                "com.mart", "general", "Mart", "msg", "(광고) 특가", "오늘만 30% 할인 쿠폰 혜택", null));
+        assert "promo".equals(EventRules.resolveTag(
+                "com.mart", "marketing", "Shop", null, "Weekend", "Flash sale 20% discount", null));
+
+        assert "system".equals(EventRules.resolveTag(
+                "com.android.vending", "updates", "Play", null, "업데이트", "백업 및 동기화가 완료되었습니다", null));
+        assert "system".equals(EventRules.resolveTag(
+                "com.os", "system_alerts", "OS", null, "Battery", "Software update available", null));
+
+        // CRITICAL CONTRACT: category == "msg" (used by SmsReceiver) MUST NOT default to "chat"
+        assert "unclassified".equals(EventRules.resolveTag(
+                "", "sms", "010-1234-5678", "msg", "010-1234-5678", "내일 오후 2시에 봅시다", null));
+        // "chat" resolves via chat channel hints or KR/EN chat keywords
+        assert "chat".equals(EventRules.resolveTag(
+                "com.kakao.talk", "chat_room", "Alice", "msg", "Alice", "안녕하세요", null));
+        assert "chat".equals(EventRules.resolveTag(
+                "com.team", "general", "Bob", null, "New message", "Bob replied to your thread", null));
+        assert "chat".equals(EventRules.resolveTag(
+                "com.app", "general", "Minji", null, "알림", "새 메시지가 도착했습니다", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.unknown", "general", "Unknown", null, "Notice", "Regular reminder", null));
+
+        // Channel ID token boundary regressions (must not match substrings like "ad" in "thread")
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.forum", "thread", "Forum", null, "Topic", "New reply posted", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.mail", "unread", "Inbox", null, "Summary", "3 items waiting", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.files", "download", "Files", null, "File", "Ready to view", null));
+        assert "chat".equals(EventRules.resolveTag(
+                "com.team", "chat_thread", "Alice", null, "Alice", "See you soon", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.news", "headline", "Daily", null, "Morning", "Top stories today", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.ui", "display", "Monitor", null, "Brightness", "Adjusted to 50%", null));
+        assert "promo".equals(EventRules.resolveTag(
+                "com.shop", "ads_promo", "Shop", null, "Weekly", "Check this out", null));
+        assert "promo".equals(EventRules.resolveTag(
+                "com.shop", "ad", "Shop", null, "Weekly", "Check this out", null));
+    }
+
+    private static void testMessageExtractionAndDedup() {
+        long postTime = 1798656312345L;
+        long msg1Ts = 1798656300000L;
+        long msg2Ts = 1798656310000L;
+        List<EventRules.MessageEntry> raw = Arrays.asList(
+                new EventRules.MessageEntry("Alice", "첫 번째 메시지", msg1Ts),
+                new EventRules.MessageEntry("Alice", "첫 번째 메시지", msg1Ts), // duplicate in same bundle
+                new EventRules.MessageEntry("", "   ", msg1Ts), // empty text skipped
+                new EventRules.MessageEntry("", "두 번째 메시지", 0L), // fallback sender & postTime
+                new EventRules.MessageEntry("Bob", "세 번째 메시지", msg2Ts)
+        );
+        List<EventRules.MessageEntry> extracted = EventRules.extractMessages(
+                raw, "com.chat.app", "TeamRoom", "GroupFallback", postTime);
+        assert extracted.size() == 3 : "expected 3 unique messages, got " + extracted.size();
+        assert "Alice".equals(extracted.get(0).sender);
+        assert "첫 번째 메시지".equals(extracted.get(0).text);
+        assert extracted.get(0).tsMs == msg1Ts;
+
+        assert "GroupFallback".equals(extracted.get(1).sender);
+        assert "두 번째 메시지".equals(extracted.get(1).text);
+        assert extracted.get(1).tsMs == postTime;
+
+        assert "Bob".equals(extracted.get(2).sender);
+        assert "세 번째 메시지".equals(extracted.get(2).text);
+        assert extracted.get(2).tsMs == msg2Ts;
+
+        assert EventRules.extractMessages(
+                new ArrayList<EventRules.MessageEntry>(), "pkg", "room", "s", postTime).isEmpty();
     }
 
     private static void testShouldDrop() {
@@ -127,5 +244,30 @@ public final class EventRulesTest {
         assert "bytes 262144-524287/524288".equals(DriveRules.contentRange(262144L, 524288L));
         assert DriveRules.eventDelayMs(1000L, 0L, 1) == 45_000L;
         assert DriveRules.eventDelayMs(1000L, 0L, 50) == 0L;
+
+        // DriveRules.mergeJsonlById & extractJsonlIds edge cases
+        assert "".equals(DriveRules.mergeJsonlById(null, null));
+        assert "".equals(DriveRules.mergeJsonlById("", Collections.<String>emptyList()));
+        assert "".equals(DriveRules.mergeJsonlById("not-json\n   \n", Arrays.asList("bad-json", "")));
+
+        String existingJsonl = "{\"v\":1,\"id\":\"e1\",\"n\":1}\n"
+                + "corrupt_line_should_skip\n"
+                + "{\"v\":1,\"id\":\"e2\",\"n\":2}\n"
+                + "{\"v\":1,\"id\":\"e1\",\"n\":99}";
+        List<String> incoming = Arrays.asList(
+                "{\"v\":1,\"id\":\"e2\",\"n\":200}",
+                "invalid_incoming_line",
+                "{\"v\":1,\"id\":\"e3\",\"n\":3}",
+                "{\"v\":1,\"id\":\"e3\",\"n\":300}",
+                "{\"v\":1,\"id\":\"e4\",\"n\":4}"
+        );
+        String merged = DriveRules.mergeJsonlById(existingJsonl, incoming);
+        String expectedMerged = "{\"v\":1,\"id\":\"e1\",\"n\":1}\n"
+                + "{\"v\":1,\"id\":\"e2\",\"n\":2}\n"
+                + "{\"v\":1,\"id\":\"e3\",\"n\":3}\n"
+                + "{\"v\":1,\"id\":\"e4\",\"n\":4}\n";
+        assert expectedMerged.equals(merged) : "Unexpected merged JSONL: " + merged;
+        assert DriveRules.extractJsonlIds(merged).size() == 4;
+        assert DriveRules.extractJsonlIds(merged).containsAll(Arrays.asList("e1", "e2", "e3", "e4"));
     }
 }

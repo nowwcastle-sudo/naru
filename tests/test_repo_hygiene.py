@@ -39,6 +39,7 @@ SECRET_REGEXES = (
     ("oauth_client_secret", re.compile("GOCS" + "PX-[A-Za-z0-9_-]+")),
     ("oauth_refresh_token", re.compile("1//" + "0[A-Za-z0-9_-]{10,}")),
     ("private_key_pem", re.compile("-----BEGIN " + "[^\\r\\n]*PRIVATE " + "KEY-----")),
+    ("oauth_client_id", re.compile(r"\d{8,}-[A-Za-z0-9_]+\.apps\.google" + r"usercontent\.com")),
 )
 
 NARU_KEY_REGEX = re.compile("naru1_" + "[A-Za-z0-9_-]{43}")
@@ -51,6 +52,17 @@ LOCAL_OR_LEGACY_PATTERNS = (
     ("internal_host", re.compile("(?i)desktop-" + "9dvgg25")),
     ("legacy_archive_dir", re.compile("00_Naru" + "_Archive")),
     ("private_workspace_name", re.compile("DC_Work" + "space")),
+    (
+        "non_loopback_private_ip",
+        re.compile(
+            r"(?<![\d.])(?:"
+            + r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+            + r"192\.168\.\d{1,3}\.\d{1,3}|"
+            + r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
+            + r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}"
+            + r")(?![\d.])"
+        ),
+    ),
 )
 
 

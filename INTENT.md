@@ -19,7 +19,7 @@ Build and verify **Naru v2.0** (`io.github.nowwcastle.naru`), an open-source, ze
   - `full` (`manifest/AndroidManifest.full.xml` -> `build/naru-full.apk`): Includes `RECEIVE_SMS` and `SmsReceiver`, NO `MANAGE_EXTERNAL_STORAGE`.
 - **Serverless Auth**: OAuth 2.0 PKCE (`S256`) using `https://www.googleapis.com/auth/drive.file`, system browser, and redirect scheme `io.github.nowwcastle.naru:/oauth2redirect`. Client ID is injected at build time via `NARU_OAUTH_CLIENT_ID` or entered at runtime via `Custom Client ID`.
 - **Audio Access**: Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE` + `takePersistableUriPermission`) only; default OFF; only files modified at or after `audio_since_ms` and stable for >= 60 seconds.
-- **Excluded from Scope**: External periodic notebook sync automation, local graph indexing, and physical ADB/emulator device testing; `git push` is explicitly excluded.
+- **Excluded from Scope**: External periodic notebook sync automation, local graph indexing, live external Google OAuth consent roundtrips, and `git push` are excluded.
 
 ## 4. Key Architectural Decisions
 - **Unified Outbox (`outbox.db`)** replacing dual databases, enabling independent sink cursors (`gdrive`, `webhook`), rolling 48h/max-50 `unclassified_groups`, and `O(1)` `tag_overrides`.
@@ -29,16 +29,19 @@ Build and verify **Naru v2.0** (`io.github.nowwcastle.naru`), an open-source, ze
 - **Pluggable `StorageSink`**: Decouples `GoogleDriveSink` and `WebhookSink` to allow future `v1.1` OneDrive and `v1.2` WebDAV sinks without changing collectors or outbox storage.
 
 ## 5. Completion Criteria
-- [x] Dual APK build (`build.bat all`) succeeds cleanly for `core` and `full` with `apksigner verify` and `aapt2 dump permissions` assertions passing.
+- [x] Dual APK build (`build.bat all`) succeeds cleanly for `core` and `full` with `apksigner verify` and `aapt2 dump permissions` assertions passing, and forward-slash ZIP asset packaging verified at runtime.
 - [x] All pure-Java unit tests (`CryptoTest`, `MaskerTest`, `EventRulesTest`, `DriveAndWebhookTest`) pass 100% with `-ea`.
-- [x] Python test suite (`unittest discover -s tests -v`) passes 100%, including cross-language crypto interop, CLI `naru_read.py` tests, and repository hygiene checks.
-- [x] Full architecture, v1 audit/benchmark, ADR, and governance documentation complete with zero leaked secrets or personal identifiers.
+- [x] Python test suite (`unittest discover -s tests -v`) passes 100% (`12/12`, `0` skipped, `0` failed), including live Java-to-Python cross-language crypto interop, CLI `naru_read.py` tests, and repository hygiene checks.
+- [x] Full adversarial audit (`docs/HARDENING_AUDIT.md`), upfront self-verification gate (`tools/spec_gate.py --unit all`), and runtime smoke verification on real Galaxy S10 (API 31) and Android 16 emulator (API 36) pass with `0` fatal crashes and `0` ANRs.
 
 ## 6. Verification Status
-- **Current Stage**: `S6` (Verified — host-side implementation, builds, unit tests, cross-language crypto interop, CLI, and repository hygiene complete).
+- **Current Stage**: `S6` (Verified — adversarial audit fixes U1–U5, dual release APK builds, unit/cross-language tests, real-device S10 API 31 & Android 16 emulator API 36 runtime smoke, `naru_read.py` E2E cycle, and `tools/spec_gate.py --unit all` complete).
 - **Verified**:
-  - `build.bat all`: 4/4 pure-Java test suites (`CryptoTest`, `MaskerTest`, `EventRulesTest`, `DriveAndWebhookTest`) passed with `-ea`; `build/naru-core.apk` and `build/naru-full.apk` built, aligned, signed, passed `apksigner verify`, and passed `aapt2 dump permissions` assertions (`core` has no `RECEIVE_SMS` / no `MANAGE_EXTERNAL_STORAGE`; `full` has `RECEIVE_SMS` and no `MANAGE_EXTERNAL_STORAGE`).
-  - Python test suite (`tests/test_crypto_interop.py`, `tests/test_naru_read.py`, `tests/test_repo_hygiene.py`): 12/12 tests passed (`python -m unittest discover -s tests -v`), plus 11/11 non-skipped checks captured in `.sdlc-automate/python-unittest.log` with `0` skipped and `0` failed.
-  - Independent adversarial code review and empirical validation completed across M1–M5 with zero open blocking defects.
+  - `build.bat all`: 4/4 pure-Java test suites (`CryptoTest`, `MaskerTest`, `EventRulesTest`, `DriveAndWebhookTest`) passed with `-ea`; `build/naru-core.apk` and `build/naru-full.apk` (`119,405` bytes each, no `android:debuggable`) passed `apksigner verify`, `aapt2 dump permissions`, raw ZIP forward-slash asset checks, and `drive_kit/` SHA-256 parity.
+  - Python test suite (`tests/test_crypto_interop.py`, `tests/test_naru_read.py`, `tests/test_repo_hygiene.py`): `12/12` tests passed (`0` skipped, `0` failed) including live Java-to-Python multi-chunk interop fixtures.
+  - Galaxy S10 (`SM-G977N`, API 31): Verified release `naru-core.apk` and `naru-full.apk` (`BridgeService` foreground alive, 2-tab UI render, `NotificationListenerService` encrypted `outbox.db` capture, `TOTAL PSS ~48.7–49.6 MB`, `0` fatal crashes, `0` ANRs, clean uninstall).
+  - Android 16 Emulator (`API 36`): Verified release `naru-core.apk` (`FOREGROUND_SERVICE_SPECIAL_USE`, 2-tab UI) & `naru-full.apk`, multi-message `MessagingStyle` capture (3/3 messages, distinct `ts_ms`), 7-tag primary classification + `ignore` drop, Tab 2 2-tier quick-fix (`tag_feedback` exact + wildcard), short & multipart SMS capture, 100-notification burst (`14,120 ms`, 100/100 captured), SAF folder picker + 300KB multi-chunk `.m4a.naru` + `.jsonl` upload to local mock Drive v3 server over loopback, `WebhookSink` 5–10s digest & `429 Retry-After` backoff recovery, `dumpsys meminfo` (`TOTAL PSS ~46.8 MB`), `WakeLock` acquire/release balance (`0` leaked at rest), `0` fatal crashes, `0` ANRs, and `naru_read.py` E2E (`query`, `decrypt-audio` 100% SHA-256 match, `pending-feedback`, `add-rule --dry-run`, `add-rule --retroactive`).
+  - `tools/spec_gate.py --unit all`: Full static, manifest/AXML, hygiene, cross-test, and runtime smoke gate passed (`exit 0`).
 - **Remaining Blind Spots**:
-  - Host-side verification only: no physical Android device or emulator runtime smoke test (Android Accessibility/NotificationListener, SAF tree picker, live Google Drive OAuth PKCE roundtrip, or live SMS broadcast delivery) was executed in this environment.
+  - Live external Google OAuth 2.0 server roundtrip with real production client credentials/consent screen was not executed (OAuth PKCE URI builders, state checks, loopback receiver, and token exchange were verified via unit tests and local loopback harness; `GoogleDriveSink` runtime E2E used a local mock Drive v3 server).
+  - Google Play Console upload/review policy check for `naru-core.apk` is outside local/emulator verification.

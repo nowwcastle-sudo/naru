@@ -18,6 +18,7 @@ public final class AlarmReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             Config.ensureNaruKey(context);
+            NotiService.requestRebindIfNeeded(context);
             BridgeService.start(context);
             SinkDispatcher.kickAll(context);
             return;

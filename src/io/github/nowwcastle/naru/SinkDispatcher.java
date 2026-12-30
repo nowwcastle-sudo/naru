@@ -1,0 +1,435 @@
+package io.github.nowwcastle.naru;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.os.PowerManager;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Coordinates independent delivery lanes (DRIVE_EVENTS, DRIVE_AUDIO, WEBHOOK)
+ * with PARTIAL_WAKE_LOCK + AlarmManager wakeups and per-lane backoff.
+ */
+public final class SinkDispatcher {
+
+    public static final String ACTION_WAKE_DRIVE_EVENTS = "io.github.nowwcastle.naru.WAKE_DRIVE_EVENTS";
+    public static final String ACTION_WAKE_DRIVE_AUDIO = "io.github.nowwcastle.naru.WAKE_DRIVE_AUDIO";
+    public static final String ACTION_WAKE_WEBHOOK = "io.github.nowwcastle.naru.WAKE_WEBHOOK";
+
+    private static final int REQUEST_DRIVE_EVENTS = 101;
+    private static final int REQUEST_DRIVE_AUDIO = 102;
+    private static final int REQUEST_WEBHOOK = 103;
+
+    private static final long AUDIO_POLL_INTERVAL_MS = 15L * 60_000L;
+    private static final int DRIVE_BATCH_LIMIT = 200;
+    private static final int WEBHOOK_BATCH_LIMIT = 100;
+
+    private static final GoogleDriveSink DRIVE_SINK = new GoogleDriveSink();
+    private static final WebhookSink WEBHOOK_SINK = new WebhookSink();
+
+    private static final ScheduledExecutorService SCHEDULER =
+            Executors.newSingleThreadScheduledExecutor();
+
+    private static final Lane DRIVE_EVENTS_LANE = new Lane(
+            "naru:drive_events", ACTION_WAKE_DRIVE_EVENTS, REQUEST_DRIVE_EVENTS, false, 120_000L);
+    private static final Lane DRIVE_AUDIO_LANE = new Lane(
+            "naru:drive_audio", ACTION_WAKE_DRIVE_AUDIO, REQUEST_DRIVE_AUDIO, false, 600_000L);
+    private static final Lane WEBHOOK_LANE = new Lane(
+            "naru:webhook", ACTION_WAKE_WEBHOOK, REQUEST_WEBHOOK, true, 120_000L);
+
+    private SinkDispatcher() {}
+
+    private static final class Lane {
+        final String wakeTag;
+        final String wakeAction;
+        final int requestCode;
+        final boolean allowWhileIdle;
+        final long wakeTimeoutMs;
+        final ExecutorService exec = Executors.newSingleThreadExecutor();
+        final Object lock = new Object();
+
+        boolean running;
+        boolean pendingReschedule;
+        long pendingDelayMs = Long.MAX_VALUE;
+        long notBeforeMs;
+        int attempts;
+        ScheduledFuture<?> future;
+
+        Lane(
+                String wakeTag,
+                String wakeAction,
+                int requestCode,
+                boolean allowWhileIdle,
+                long wakeTimeoutMs) {
+            this.wakeTag = wakeTag;
+            this.wakeAction = wakeAction;
+            this.requestCode = requestCode;
+            this.allowWhileIdle = allowWhileIdle;
+            this.wakeTimeoutMs = wakeTimeoutMs;
+        }
+    }
+
+    public static void onEventQueued(Context c) {
+        Context app = c.getApplicationContext();
+        if (DRIVE_SINK.isEnabled(app)) {
+            int pending = OutboxStore.get(app).pendingEventsCount(DRIVE_SINK.id());
+            long now = System.currentTimeMillis();
+            long delay = DriveRules.eventDelayMs(now, Config.lastDriveFlushMs(app), pending);
+            scheduleLane(app, DRIVE_EVENTS_LANE, delay, new Runnable() {
+                @Override
+                public void run() {
+                    drainDriveEvents(app);
+                }
+            });
+        }
+        if (WEBHOOK_SINK.isEnabled(app)) {
+            long delay = Config.webhookBatchMs(app);
+            scheduleLane(app, WEBHOOK_LANE, delay, new Runnable() {
+                @Override
+                public void run() {
+                    drainWebhook(app);
+                }
+            });
+        }
+        BridgeService.refresh(app);
+    }
+
+    public static void kickAll(Context c) {
+        Context app = c.getApplicationContext();
+        if (DRIVE_SINK.isEnabled(app)) {
+            scheduleLane(app, DRIVE_EVENTS_LANE, 0L, new Runnable() {
+                @Override
+                public void run() {
+                    drainDriveEvents(app);
+                }
+            });
+            if (Config.audioEnabled(app)) {
+                scheduleLane(app, DRIVE_AUDIO_LANE, 0L, new Runnable() {
+                    @Override
+                    public void run() {
+                        drainDriveAudio(app);
+                    }
+                });
+            }
+        }
+        if (WEBHOOK_SINK.isEnabled(app)) {
+            scheduleLane(app, WEBHOOK_LANE, 0L, new Runnable() {
+                @Override
+                public void run() {
+                    drainWebhook(app);
+                }
+            });
+        }
+        BridgeService.refresh(app);
+    }
+
+    public static void kickAudio(Context c) {
+        Context app = c.getApplicationContext();
+        if (DRIVE_SINK.isEnabled(app) && Config.audioEnabled(app)) {
+            scheduleLane(app, DRIVE_AUDIO_LANE, 0L, new Runnable() {
+                @Override
+                public void run() {
+                    drainDriveAudio(app);
+                }
+            });
+        }
+        BridgeService.refresh(app);
+    }
+
+    public static void ensureDriveKitAsync(Context c) {
+        final Context app = c.getApplicationContext();
+        DRIVE_EVENTS_LANE.exec.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (!DRIVE_SINK.isEnabled(app)) {
+                    return;
+                }
+                try {
+                    DRIVE_SINK.ensureDriveKit(app);
+                } catch (Exception ignored) {
+                    // Will retry naturally on next Drive flush.
+                }
+            }
+        });
+    }
+
+    public static void onWakeAction(Context c, String action) {
+        Context app = c.getApplicationContext();
+        if (ACTION_WAKE_DRIVE_EVENTS.equals(action)) {
+            if (DRIVE_SINK.isEnabled(app)) {
+                scheduleLane(app, DRIVE_EVENTS_LANE, 0L, new Runnable() {
+                    @Override
+                    public void run() {
+                        drainDriveEvents(app);
+                    }
+                });
+            }
+        } else if (ACTION_WAKE_DRIVE_AUDIO.equals(action)) {
+            if (DRIVE_SINK.isEnabled(app) && Config.audioEnabled(app)) {
+                scheduleLane(app, DRIVE_AUDIO_LANE, 0L, new Runnable() {
+                    @Override
+                    public void run() {
+                        drainDriveAudio(app);
+                    }
+                });
+            }
+        } else if (ACTION_WAKE_WEBHOOK.equals(action)) {
+            if (WEBHOOK_SINK.isEnabled(app)) {
+                scheduleLane(app, WEBHOOK_LANE, 0L, new Runnable() {
+                    @Override
+                    public void run() {
+                        drainWebhook(app);
+                    }
+                });
+            }
+        }
+    }
+
+    private static void scheduleLane(
+            final Context c,
+            final Lane lane,
+            long requestedDelayMs,
+            final Runnable task) {
+        long now = System.currentTimeMillis();
+        long clampedDelay = Math.max(0L, requestedDelayMs);
+        long effectiveDelay;
+        synchronized (lane.lock) {
+            if (lane.running) {
+                lane.pendingReschedule = true;
+                lane.pendingDelayMs = Math.min(lane.pendingDelayMs, clampedDelay);
+                return;
+            }
+            lane.pendingReschedule = false;
+            lane.pendingDelayMs = Long.MAX_VALUE;
+            long backoffDelay = Math.max(0L, lane.notBeforeMs - now);
+            effectiveDelay = Math.max(clampedDelay, backoffDelay);
+            if (lane.future != null) {
+                lane.future.cancel(false);
+                lane.future = null;
+            }
+            if (effectiveDelay <= 0L) {
+                lane.running = true;
+                cancelAlarm(c, lane);
+                lane.exec.execute(wrapWithWakeLock(c, lane, task));
+                return;
+            }
+            setAlarm(c, lane, now + effectiveDelay);
+            lane.future = SCHEDULER.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    synchronized (lane.lock) {
+                        if (lane.running) {
+                            return;
+                        }
+                        lane.running = true;
+                        lane.future = null;
+                        lane.pendingReschedule = false;
+                        lane.pendingDelayMs = Long.MAX_VALUE;
+                    }
+                    lane.exec.execute(wrapWithWakeLock(c, lane, task));
+                }
+            }, effectiveDelay, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private static Runnable wrapWithWakeLock(
+            final Context c,
+            final Lane lane,
+            final Runnable task) {
+        return new Runnable() {
+            @Override
+            public void run() {
+                PowerManager.WakeLock wl = null;
+                try {
+                    PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, lane.wakeTag);
+                        wl.setReferenceCounted(false);
+                        wl.acquire(lane.wakeTimeoutMs);
+                    }
+                    task.run();
+                } finally {
+                    boolean doReschedule;
+                    long rescheduleDelay;
+                    synchronized (lane.lock) {
+                        lane.running = false;
+                        doReschedule = lane.pendingReschedule;
+                        rescheduleDelay = lane.pendingDelayMs;
+                        lane.pendingReschedule = false;
+                        lane.pendingDelayMs = Long.MAX_VALUE;
+                    }
+                    if (wl != null && wl.isHeld()) {
+                        try {
+                            wl.release();
+                        } catch (Exception ignored) {
+                            // Ignore wake lock release errors.
+                        }
+                    }
+                    if (doReschedule) {
+                        scheduleLane(c, lane, rescheduleDelay, task);
+                    }
+                    BridgeService.refresh(c);
+                }
+            }
+        };
+    }
+
+    private static void drainDriveEvents(Context c) {
+        if (!DRIVE_SINK.isEnabled(c)) {
+            return;
+        }
+        OutboxStore db = OutboxStore.get(c);
+        try {
+            while (DRIVE_SINK.isEnabled(c)) {
+                List<OutboxStore.EventRow> batch = db.readBatchForSink(DRIVE_SINK.id(), DRIVE_BATCH_LIMIT);
+                if (batch.isEmpty()) {
+                    break;
+                }
+                DRIVE_SINK.sendEvents(c, batch);
+            }
+            synchronized (DRIVE_EVENTS_LANE.lock) {
+                DRIVE_EVENTS_LANE.attempts = 0;
+                DRIVE_EVENTS_LANE.notBeforeMs = 0L;
+            }
+            db.purge(DriveRules.dayKey(System.currentTimeMillis()), protectedSinkIds(c));
+            cancelAlarm(c, DRIVE_EVENTS_LANE);
+        } catch (DriveException e) {
+            scheduleBackoff(c, DRIVE_EVENTS_LANE, e.status, e.retryAfterMs);
+        } catch (IOException e) {
+            scheduleBackoff(c, DRIVE_EVENTS_LANE, 0, 0L);
+        } catch (Exception e) {
+            scheduleBackoff(c, DRIVE_EVENTS_LANE, 0, 0L);
+        }
+    }
+
+    private static void drainDriveAudio(Context c) {
+        if (!DRIVE_SINK.isEnabled(c) || !Config.audioEnabled(c)) {
+            return;
+        }
+        OutboxStore db = OutboxStore.get(c);
+        SafAudioCollector.ScanResult scanResult = SafAudioCollector.scan(c);
+        try {
+            while (DRIVE_SINK.isEnabled(c) && Config.audioEnabled(c)) {
+                long now = System.currentTimeMillis();
+                OutboxStore.AudioUploadRow next = db.nextAudioUpload(now);
+                if (next == null) {
+                    break;
+                }
+                DRIVE_SINK.uploadNextAudio(c, db);
+            }
+            synchronized (DRIVE_AUDIO_LANE.lock) {
+                DRIVE_AUDIO_LANE.attempts = 0;
+                DRIVE_AUDIO_LANE.notBeforeMs = 0L;
+            }
+            long now = System.currentTimeMillis();
+            long nextWake = now + AUDIO_POLL_INTERVAL_MS;
+            if (scanResult.nextStableAtMs > now && scanResult.nextStableAtMs < nextWake) {
+                nextWake = scanResult.nextStableAtMs;
+            }
+            long nextPending = db.nextPendingAudioTimeMs();
+            if (nextPending > now && nextPending < nextWake) {
+                nextWake = nextPending;
+            }
+            setAlarm(c, DRIVE_AUDIO_LANE, nextWake);
+        } catch (DriveException e) {
+            scheduleBackoff(c, DRIVE_AUDIO_LANE, e.status, e.retryAfterMs);
+        } catch (IOException e) {
+            scheduleBackoff(c, DRIVE_AUDIO_LANE, 0, 0L);
+        } catch (Exception e) {
+            scheduleBackoff(c, DRIVE_AUDIO_LANE, 0, 0L);
+        }
+    }
+
+    private static void drainWebhook(Context c) {
+        if (!WEBHOOK_SINK.isEnabled(c)) {
+            return;
+        }
+        OutboxStore db = OutboxStore.get(c);
+        try {
+            while (WEBHOOK_SINK.isEnabled(c)) {
+                List<OutboxStore.EventRow> batch = db.readBatchForSink(WEBHOOK_SINK.id(), WEBHOOK_BATCH_LIMIT);
+                if (batch.isEmpty()) {
+                    break;
+                }
+                WEBHOOK_SINK.sendEvents(c, batch);
+            }
+            synchronized (WEBHOOK_LANE.lock) {
+                WEBHOOK_LANE.attempts = 0;
+                WEBHOOK_LANE.notBeforeMs = 0L;
+            }
+            db.purge(DriveRules.dayKey(System.currentTimeMillis()), protectedSinkIds(c));
+            cancelAlarm(c, WEBHOOK_LANE);
+        } catch (WebhookClient.WebhookRateLimitException e) {
+            scheduleBackoff(c, WEBHOOK_LANE, 429, e.retryAfterMs);
+        } catch (DriveException e) {
+            scheduleBackoff(c, WEBHOOK_LANE, e.status, e.retryAfterMs);
+        } catch (IOException e) {
+            scheduleBackoff(c, WEBHOOK_LANE, 0, 0L);
+        } catch (Exception e) {
+            scheduleBackoff(c, WEBHOOK_LANE, 0, 0L);
+        }
+    }
+
+    private static void scheduleBackoff(Context c, Lane lane, int status, long retryAfterMs) {
+        long now = System.currentTimeMillis();
+        long delay;
+        synchronized (lane.lock) {
+            delay = EventRules.retryDelayMs(status, lane.attempts, retryAfterMs, DriveRules.OFFLINE_RETRY_MAX_MS);
+            lane.attempts = Math.min(lane.attempts + 1, 10);
+            lane.notBeforeMs = now + delay;
+        }
+        setAlarm(c, lane, now + delay);
+    }
+
+    public static List<String> protectedSinkIds(Context c) {
+        List<String> ids = new ArrayList<String>();
+        // Always protect gdrive cursor if Drive is connected OR if no sink is configured yet
+        // (prevents deleting buffered events before Step 2 onboarding finishes).
+        if (Config.isDriveConnected(c) || !Config.webhookEnabled(c)) {
+            ids.add(OutboxStore.SINK_GDRIVE);
+        }
+        if (Config.webhookEnabled(c)) {
+            ids.add(OutboxStore.SINK_WEBHOOK);
+        }
+        return ids;
+    }
+
+    private static void setAlarm(Context c, Lane lane, long triggerAtMs) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) {
+            return;
+        }
+        PendingIntent pi = wakePendingIntent(c, lane);
+        if (lane.allowWhileIdle) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+        } else {
+            am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+        }
+    }
+
+    private static void cancelAlarm(Context c, Lane lane) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) {
+            return;
+        }
+        am.cancel(wakePendingIntent(c, lane));
+    }
+
+    private static PendingIntent wakePendingIntent(Context c, Lane lane) {
+        Intent intent = new Intent(c, AlarmReceiver.class);
+        intent.setAction(lane.wakeAction);
+        return PendingIntent.getBroadcast(
+                c,
+                lane.requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+}

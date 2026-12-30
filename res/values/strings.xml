@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Naru</string>
+    <string name="app_tagline">Universal encrypted mobile context bridge</string>
+    <string name="fgs_subtype">Background delivery of buffered notifications and user-selected audio files to personal cloud storage.</string>
+</resources>

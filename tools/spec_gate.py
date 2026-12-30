@@ -30,6 +30,10 @@ MANIFEST_FULL = REPO_ROOT / "manifest" / "AndroidManifest.full.xml"
 DRIVE_KIT_AGENTS = REPO_ROOT / "drive_kit" / "AGENTS.md"
 DRIVE_KIT_READER = REPO_ROOT / "drive_kit" / "tools" / "naru_read.py"
 AUDIT_DOC = REPO_ROOT / "docs" / "HARDENING_AUDIT.md"
+PRIVACY_MD = REPO_ROOT / "PRIVACY.md"
+PAGES_INDEX = REPO_ROOT / "docs" / "index.html"
+PAGES_PRIVACY = REPO_ROOT / "docs" / "privacy.html"
+RELEASE_CHECKLIST = REPO_ROOT / "docs" / "RELEASE_CHECKLIST.md"
 CORE_APK = REPO_ROOT / "build" / "naru-core.apk"
 FULL_APK = REPO_ROOT / "build" / "naru-full.apk"
 SMOKE_REPORT = REPO_ROOT / ".sdlc-automate" / "runtime-smoke-report.json"
@@ -671,13 +675,43 @@ def check_u3(rec: GateRecorder) -> None:
             "setOauthRedirectMode",
             "pkceRedirectUri",
             "cachedIsFull",
+            "hasBuiltInClientId",
+            "REDIRECT_MODE_REVERSE",
+            "isReverseRedirectSupported",
         )
     )
     rec.check(
         "U3",
-        "Config stores clientSecret/redirectMode in prefs & caches isFullVariant",
+        "Config stores clientSecret/redirectMode, caches isFullVariant & auto-defaults REVERSE when built-in",
         ok_cfg,
-        "ok" if ok_cfg else "missing Config U3 methods/cache",
+        "ok" if ok_cfg else "missing Config U3 methods/cache/auto-REVERSE default",
+    )
+
+    docs_exist = (
+        PRIVACY_MD.is_file()
+        and PAGES_INDEX.is_file()
+        and PAGES_PRIVACY.is_file()
+        and RELEASE_CHECKLIST.is_file()
+    )
+    privacy_ok = False
+    if docs_exist:
+        pm_txt = _read_text(PRIVACY_MD)
+        pp_txt = _read_text(PAGES_PRIVACY)
+        pi_txt = _read_text(PAGES_INDEX)
+        privacy_ok = (
+            "drive.file" in pm_txt
+            and "drive.file" in pp_txt
+            and "Naru_Archive" in pm_txt
+            and "Naru_Archive" in pp_txt
+            and "github.com/nowwcastle-sudo/naru/issues" in pm_txt
+            and "github.com/nowwcastle-sudo/naru/issues" in pp_txt
+            and "privacy.html" in pi_txt
+        )
+    rec.check(
+        "U3",
+        "Privacy/Pages/Release docs exist with drive.file & issue contact",
+        docs_exist and privacy_ok,
+        f"docs_exist={docs_exist}, privacy_ok={privacy_ok}",
     )
 
     nsc_path = REPO_ROOT / "res" / "xml" / "network_security_config.xml"

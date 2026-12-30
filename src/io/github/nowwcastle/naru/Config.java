@@ -244,8 +244,20 @@ public final class Config {
         prefs(c).edit().putString(K_CUSTOM_CLIENT_SECRET, val).apply();
     }
 
+    public static boolean hasBuiltInClientId() {
+        String s = BuildConfig.DEFAULT_OAUTH_CLIENT_ID;
+        return s != null && !s.trim().isEmpty();
+    }
+
     public static String oauthRedirectMode(Context c) {
-        return normalizeRedirectMode(prefs(c).getString(K_OAUTH_REDIRECT_MODE, OAuthPkce.REDIRECT_MODE_LOOPBACK));
+        SharedPreferences p = prefs(c);
+        if (p.contains(K_OAUTH_REDIRECT_MODE)) {
+            return normalizeRedirectMode(p.getString(K_OAUTH_REDIRECT_MODE, OAuthPkce.REDIRECT_MODE_LOOPBACK));
+        }
+        if (customClientId(c).isEmpty() && SettingsTab.isReverseRedirectSupported(c, effectiveClientId(c))) {
+            return OAuthPkce.REDIRECT_MODE_REVERSE;
+        }
+        return OAuthPkce.REDIRECT_MODE_LOOPBACK;
     }
 
     public static void setOauthRedirectMode(Context c, String mode) {

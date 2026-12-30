@@ -54,6 +54,8 @@ final class SettingsTab {
         void setWebhookExpanded(boolean expanded);
     }
 
+    private static boolean oauthAdvancedExpanded = false;
+
     private SettingsTab() {}
 
     static void render(Context c, Host host, LinearLayout parent) {
@@ -249,89 +251,50 @@ final class SettingsTab {
         }
         card.addView(statusTv);
 
-        card.addView(UiKit.makeSmallLabel(c, "Custom OAuth Client ID (빌드 기본값이 비어 있으면 필수)"));
+        final boolean builtInOfficial = Config.hasBuiltInClientId() && Config.customClientId(c).isEmpty();
+        final boolean showAdvanced = !builtInOfficial || oauthAdvancedExpanded;
+
+        if (builtInOfficial) {
+            TextView builtInTv = new TextView(c);
+            builtInTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            builtInTv.setTextColor(UiKit.COLOR_OK);
+            builtInTv.setPadding(0, UiKit.dp(c, 6), 0, UiKit.dp(c, 4));
+            builtInTv.setText("공식 Google OAuth 클라이언트 내장됨 — 추가 입력 없이 바로 연결할 수 있습니다.");
+            card.addView(builtInTv);
+        }
+
         final EditText cidInput = new EditText(c);
         cidInput.setSingleLine(true);
         cidInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         cidInput.setHint("xxxx.apps.googleusercontent.com");
         cidInput.setText(Config.customClientId(c));
-        card.addView(cidInput);
 
-        card.addView(UiKit.makeSmallLabel(c, "선택 OAuth Client Secret (Desktop 클라이언트 요구 시만 · 기기 내 prefs 전용 저장)"));
         final EditText secretInput = new EditText(c);
         secretInput.setSingleLine(true);
         secretInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         secretInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         secretInput.setHint("(선택 사항 · 비워두면 PKCE 전용)");
         secretInput.setText(Config.customClientSecret(c));
-        card.addView(secretInput);
 
-        card.addView(UiKit.makeSmallLabel(c, "OAuth 리디렉션 방식"));
-        final String[] modes = new String[]{
-                OAuthPkce.REDIRECT_MODE_LOOPBACK,
-                OAuthPkce.REDIRECT_MODE_CUSTOM,
-                OAuthPkce.REDIRECT_MODE_REVERSE
-        };
-        final String effectiveCid = Config.effectiveClientId(c);
-        final boolean reverseSupported = isReverseRedirectSupported(c, effectiveCid);
-        String reverseLabel = reverseSupported
-                ? "Reverse Client ID (com.googleusercontent.apps.*)"
-                : "Reverse Client ID (이 APK 미지원 · loopback/custom 권장)";
-
-        Spinner modeSpinner = new Spinner(c);
-        ArrayAdapter<String> modeAdapter = new ArrayAdapter<String>(
-                c,
-                android.R.layout.simple_spinner_item,
-                new String[]{
-                        "로컬 루프백 (http://127.0.0.1:<port>/callback · 권장)",
-                        "커스텀 스킴 (io.github.nowwcastle.naru:/oauth2redirect)",
-                        reverseLabel
-                });
-        modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        modeSpinner.setAdapter(modeAdapter);
-
-        String curMode = Config.oauthRedirectMode(c);
-        for (int i = 0; i < modes.length; i++) {
-            if (modes[i].equals(curMode)) {
-                modeSpinner.setSelection(i, false);
-                break;
+        if (builtInOfficial) {
+            LinearLayout advHeader = UiKit.addCollapsibleHeader(
+                    c,
+                    card,
+                    "고급: 커스텀 OAuth 클라이언트 설정 (자가 빌드용)",
+                    showAdvanced,
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            oauthAdvancedExpanded = !oauthAdvancedExpanded;
+                            host.refreshTab();
+                        }
+                    });
+            if (showAdvanced) {
+                addOAuthAdvancedControls(c, advHeader, cidInput, secretInput);
             }
+        } else {
+            addOAuthAdvancedControls(c, card, cidInput, secretInput);
         }
-
-        final TextView reverseWarn = new TextView(c);
-        reverseWarn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        reverseWarn.setTextColor(UiKit.COLOR_WARN_FG);
-        reverseWarn.setBackground(UiKit.pillDrawable(c, UiKit.COLOR_WARN_BG, 8));
-        reverseWarn.setPadding(UiKit.dp(c, 10), UiKit.dp(c, 8), UiKit.dp(c, 10), UiKit.dp(c, 8));
-        reverseWarn.setText(
-                "사전 빌드된 APK에는 com.googleusercontent.apps.* 스킴이 등록되어 있지 않습니다. "
-                        + "일반 사용자는 '로컬 루프백(loopback)' 또는 '커스텀 스킴(custom)'을 선택하세요.");
-        boolean showInitWarn = OAuthPkce.REDIRECT_MODE_REVERSE.equals(curMode) && !reverseSupported;
-        reverseWarn.setVisibility(showInitWarn ? View.VISIBLE : View.GONE);
-
-        modeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parentView, View view, int pos, long id) {
-                String chosen = modes[pos];
-                Config.setOauthRedirectMode(c, chosen);
-                String cidNow = cidInput.getText().toString().trim();
-                if (cidNow.isEmpty()) {
-                    cidNow = Config.effectiveClientId(c);
-                }
-                boolean ok = isReverseRedirectSupported(c, cidNow);
-                reverseWarn.setVisibility(
-                        OAuthPkce.REDIRECT_MODE_REVERSE.equals(chosen) && !ok ? View.VISIBLE : View.GONE);
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parentView) {}
-        });
-        card.addView(modeSpinner);
-
-        LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        warnLp.topMargin = UiKit.dp(c, 6);
-        card.addView(reverseWarn, warnLp);
 
         LinearLayout btnRow = new LinearLayout(c);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -343,8 +306,10 @@ final class SettingsTab {
         connectBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                Config.setCustomClientId(c, cidInput.getText().toString());
-                Config.setCustomClientSecret(c, secretInput.getText().toString());
+                if (showAdvanced) {
+                    Config.setCustomClientId(c, cidInput.getText().toString());
+                    Config.setCustomClientSecret(c, secretInput.getText().toString());
+                }
                 host.startDrivePkceFlow();
             }
         });
@@ -385,6 +350,87 @@ final class SettingsTab {
         }
 
         card.addView(btnRow, btnRowLp);
+    }
+
+    private static void addOAuthAdvancedControls(
+            final Context c,
+            LinearLayout container,
+            final EditText cidInput,
+            final EditText secretInput) {
+        container.addView(UiKit.makeSmallLabel(c, "Custom OAuth Client ID (빌드 기본값이 비어 있으면 필수)"));
+        container.addView(cidInput);
+
+        container.addView(UiKit.makeSmallLabel(c, "선택 OAuth Client Secret (Desktop 클라이언트 요구 시만 · 기기 내 prefs 전용 저장)"));
+        container.addView(secretInput);
+
+        container.addView(UiKit.makeSmallLabel(c, "OAuth 리디렉션 방식"));
+        final String[] modes = new String[]{
+                OAuthPkce.REDIRECT_MODE_LOOPBACK,
+                OAuthPkce.REDIRECT_MODE_CUSTOM,
+                OAuthPkce.REDIRECT_MODE_REVERSE
+        };
+        final String effectiveCid = Config.effectiveClientId(c);
+        final boolean reverseSupported = isReverseRedirectSupported(c, effectiveCid);
+        String reverseLabel = reverseSupported
+                ? "Reverse Client ID (com.googleusercontent.apps.*)"
+                : "Reverse Client ID (이 APK 미지원 · loopback/custom 권장)";
+
+        Spinner modeSpinner = new Spinner(c);
+        ArrayAdapter<String> modeAdapter = new ArrayAdapter<String>(
+                c,
+                android.R.layout.simple_spinner_item,
+                new String[]{
+                        "로컬 루프백 (http://127.0.0.1:<port>/callback)",
+                        "커스텀 스킴 (io.github.nowwcastle.naru:/oauth2redirect)",
+                        reverseLabel
+                });
+        modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        modeSpinner.setAdapter(modeAdapter);
+
+        String curMode = Config.oauthRedirectMode(c);
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i].equals(curMode)) {
+                modeSpinner.setSelection(i, false);
+                break;
+            }
+        }
+
+        final TextView reverseWarn = new TextView(c);
+        reverseWarn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        reverseWarn.setTextColor(UiKit.COLOR_WARN_FG);
+        reverseWarn.setBackground(UiKit.pillDrawable(c, UiKit.COLOR_WARN_BG, 8));
+        reverseWarn.setPadding(UiKit.dp(c, 10), UiKit.dp(c, 8), UiKit.dp(c, 10), UiKit.dp(c, 8));
+        reverseWarn.setText(
+                "사전 빌드된 APK에는 com.googleusercontent.apps.* 스킴이 등록되어 있지 않습니다. "
+                        + "일반 사용자는 '로컬 루프백(loopback)' 또는 '커스텀 스킴(custom)'을 선택하세요.");
+        boolean showInitWarn = OAuthPkce.REDIRECT_MODE_REVERSE.equals(curMode) && !reverseSupported;
+        reverseWarn.setVisibility(showInitWarn ? View.VISIBLE : View.GONE);
+
+        modeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parentView, View view, int pos, long id) {
+                String chosen = modes[pos];
+                if (!chosen.equals(Config.oauthRedirectMode(c))) {
+                    Config.setOauthRedirectMode(c, chosen);
+                }
+                String cidNow = cidInput.getText().toString().trim();
+                if (cidNow.isEmpty()) {
+                    cidNow = Config.effectiveClientId(c);
+                }
+                boolean ok = isReverseRedirectSupported(c, cidNow);
+                reverseWarn.setVisibility(
+                        OAuthPkce.REDIRECT_MODE_REVERSE.equals(chosen) && !ok ? View.VISIBLE : View.GONE);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parentView) {}
+        });
+        container.addView(modeSpinner);
+
+        LinearLayout.LayoutParams warnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        warnLp.topMargin = UiKit.dp(c, 6);
+        container.addView(reverseWarn, warnLp);
     }
 
     private static void addOnboardingStep3Card(final Context c, final Host host, LinearLayout parent) {

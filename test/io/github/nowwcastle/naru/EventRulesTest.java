@@ -18,6 +18,7 @@ public final class EventRulesTest {
         testConstants();
         testGroupKeyAndTagResolution();
         testTwoTierOverridesAndSevenTagClassifier();
+        testKnownPackagesAndExpandedHints();
         testMessageExtractionAndDedup();
         testShouldDrop();
         testIsoTimeDayKeyAndClip();
@@ -142,6 +143,75 @@ public final class EventRulesTest {
                 "com.shop", "ads_promo", "Shop", null, "Weekly", "Check this out", null));
         assert "promo".equals(EventRules.resolveTag(
                 "com.shop", "ad", "Shop", null, "Weekly", "Check this out", null));
+    }
+
+    private static void testKnownPackagesAndExpandedHints() {
+        // KakaoTalk: default chat, higher-priority tags still win, user override still wins
+        assert "chat".equals(EventRules.resolveTag(
+                "com.kakao.talk", "new_message_v17", "Alice", "msg", "Alice", "오늘 저녁 어때?", null));
+        assert "chat".equals(EventRules.resolveTag(
+                "com.kakao.talk", "quiet_new_message", "TeamRoom", "msg", "TeamRoom", "확인했습니다", null));
+        assert "otp".equals(EventRules.resolveTag(
+                "com.kakao.talk", "new_message_v17", "AuthBot", "msg", "본인인증", "인증번호 123456", null));
+        assert "payment".equals(EventRules.resolveTag(
+                "com.kakao.talk", "new_message_v17", "Card", "msg", "알림톡", "15,000원 카드 결제 승인", null));
+        assert "delivery".equals(EventRules.resolveTag(
+                "com.kakao.talk", "new_message_v17", "Courier", "msg", "알림톡", "택배 배송 출발", null));
+        assert "promo".equals(EventRules.resolveTag(
+                "com.kakao.talk", "new_message_v17", "Brand", "msg", "(광고) 특가", "쿠폰 증정", null));
+
+        Map<String, String> kakaoOverride = new HashMap<String, String>();
+        kakaoOverride.put(EventRules.channelWildcardKey("com.kakao.talk", "new_message_v17"), "kakaotalk");
+        assert "kakaotalk".equals(EventRules.resolveTag(
+                "com.kakao.talk", "new_message_v17", "Alice", "msg", "Alice", "안녕", kakaoOverride));
+
+        // Mixed-case & mainstream messenger packages
+        assert "chat".equals(EventRules.resolveTag(
+                "com.Slack", "general", "Bob", null, "Bob", "standup time", null));
+        assert "chat".equals(EventRules.resolveTag(
+                "org.telegram.messenger", "default", "Carol", null, "Carol", "ping", null));
+        assert "chat".equals(EventRules.resolveTag(
+                "com.nhn.android.band", "1_POST_CHANNEL_1794896186451", "Group", "msg", "Group", "공지", null));
+
+        // Generic chat/messaging channels
+        assert "chat".equals(EventRules.resolveTag(
+                "com.example.assistant", "messages", "Bot", "msg", "Bot", "hello", null));
+        assert "chat".equals(EventRules.resolveTag(
+                "com.openai.chatgpt", "chatgpt_messaging", "ChatGPT", null, "ChatGPT", "done", null));
+
+        // Expanded recommendation & system channels/packages
+        assert "promo".equals(EventRules.resolveTag(
+                "com.twitter.android", "2059301959073689600-recommendations_high_priority_2", "X", null, "Trend", "Check", null));
+        assert "system".equals(EventRules.resolveTag(
+                "com.google.android.projection.gearhead", "car.default_notification_channel", "Auto", null, "Connected", "Ready", null));
+        assert "system".equals(EventRules.resolveTag(
+                "com.nhn.android.nmap", "600_NAVIGATION_BACKGROUND_RESTRICTION", "Nav", null, "Notice", "Running", null));
+
+        // Expanded payment / delivery / system keywords
+        assert "payment".equals(EventRules.resolveTag(
+                "com.shop", "general", "Shop", null, "안내", "환불이 완료되었습니다", null));
+        assert "payment".equals(EventRules.resolveTag(
+                "com.bank", "general", "Bank", null, "안내", "자동이체 예정입니다", null));
+        assert "delivery".equals(EventRules.resolveTag(
+                "com.shop", "general", "Shop", null, "안내", "오늘 도착예정입니다", null));
+        assert "delivery".equals(EventRules.resolveTag(
+                "com.shop", "general", "Shop", null, "안내", "주문하신 상품이 발송완료 되었습니다", null));
+
+        // Critical regression: raw SMS and unrelated channels stay unclassified
+        assert "unclassified".equals(EventRules.resolveTag(
+                "", "sms", "010-1234-5678", "msg", "010-1234-5678", "내일 오후 2시에 봅시다", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.samsung.android.messaging", "CHANNEL_ID_SMS_MMS", "010-1234-5678", "msg", "010-1234-5678", "점심 같이 먹을래?", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.forum", "thread", "Forum", null, "Topic", "New reply posted", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.mail", "unread", "Inbox", null, "Summary", "3 items waiting", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.files", "download", "Files", null, "File", "Ready to view", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.news", "headline", "Daily", null, "Morning", "Top stories today", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.ui", "display", "Monitor", null, "Brightness", "Adjusted to 50%", null));
     }
 
     private static void testMessageExtractionAndDedup() {

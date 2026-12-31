@@ -868,6 +868,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
     }
 
     public List<UnclassifiedGroupRow> listUnclassifiedGroups() {
+        ensureOverridesLoaded();
         long cutoff = System.currentTimeMillis() - EventRules.UNCLASSIFIED_TTL_MS;
         synchronized (writeLock) {
             SQLiteDatabase rdb = getReadableDatabase();
@@ -891,9 +892,10 @@ public final class OutboxStore extends SQLiteOpenHelper {
                             + "FROM unclassified_groups ORDER BY last_seen_ms DESC LIMIT ?",
                     new String[]{String.valueOf(EventRules.UNCLASSIFIED_MAX_GROUPS)});
             List<UnclassifiedGroupRow> list = new ArrayList<UnclassifiedGroupRow>();
+            List<String> staleKeys = new ArrayList<String>();
             try {
                 while (c.moveToNext()) {
-                    list.add(new UnclassifiedGroupRow(
+                    UnclassifiedGroupRow row = new UnclassifiedGroupRow(
                             c.getString(0),
                             c.getString(1),
                             c.getString(2),
@@ -903,10 +905,30 @@ public final class OutboxStore extends SQLiteOpenHelper {
                             c.getString(6),
                             c.getInt(7),
                             c.getLong(8)
-                    ));
+                    );
+                    // Prune rows resolved purely by structural rules (overrides, known packages, channel hints).
+                    String structuralTag = EventRules.resolveTag(
+                            row.pkg, row.channelId, row.sender, "", "", "", tagOverrides);
+                    if (!"unclassified".equals(structuralTag)) {
+                        staleKeys.add(row.groupKey);
+                    } else {
+                        list.add(row);
+                    }
                 }
             } finally {
                 c.close();
+            }
+            if (!staleKeys.isEmpty()) {
+                SQLiteDatabase wdb = getWritableDatabase();
+                wdb.beginTransaction();
+                try {
+                    for (int i = 0; i < staleKeys.size(); i++) {
+                        wdb.delete("unclassified_groups", "group_key = ?", new String[]{staleKeys.get(i)});
+                    }
+                    wdb.setTransactionSuccessful();
+                } finally {
+                    wdb.endTransaction();
+                }
             }
             return list;
         }

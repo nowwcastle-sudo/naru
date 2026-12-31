@@ -52,6 +52,34 @@ public final class EventRules {
             ))
     );
 
+    public static final Set<String> KNOWN_CHAT_PACKAGES = Collections.unmodifiableSet(
+            new LinkedHashSet<String>(Arrays.asList(
+                    "com.kakao.talk",
+                    "org.telegram.messenger",
+                    "org.telegram.messenger.web",
+                    "org.thunderdog.challegram",
+                    "com.whatsapp",
+                    "com.whatsapp.w4b",
+                    "jp.naver.line.android",
+                    "com.slack",
+                    "com.discord",
+                    "com.facebook.orca",
+                    "org.thoughtcrime.securesms",
+                    "com.nhn.android.band",
+                    "com.mattermost.rn",
+                    "com.microsoft.teams",
+                    "com.google.android.apps.dynamite",
+                    "com.tencent.mm",
+                    "com.viber.voip"
+            ))
+    );
+
+    public static final Set<String> KNOWN_SYSTEM_PACKAGES = Collections.unmodifiableSet(
+            new LinkedHashSet<String>(Arrays.asList(
+                    "com.google.android.projection.gearhead"
+            ))
+    );
+
     public static final List<String> DEFAULT_TAGS = Collections.unmodifiableList(
             new ArrayList<String>(Arrays.asList(
                     "otp",
@@ -77,32 +105,37 @@ public final class EventRules {
             "payment", "pay", "card", "bank", "billing", "finance", "transaction", "account"
     };
     private static final String[] PAYMENT_KEYWORDS = {
-            "결제", "승인", "취소승인", "입금", "출금", "이체", "계좌", "잔액", "청구서", "카드", "송금", "납부",
-            "payment", "paid", "charged", "transaction", "deposit", "withdrawal", "invoice", "receipt", "billing", "purchase"
+            "결제", "승인", "취소승인", "승인취소", "결제취소", "환불", "입금", "출금", "이체", "자동이체",
+            "계좌", "잔액", "청구서", "카드", "체크카드", "신용카드", "송금", "납부",
+            "payment", "paid", "charged", "transaction", "deposit", "withdrawal", "invoice", "receipt",
+            "billing", "purchase", "refund"
     };
     private static final String[] DELIVERY_CHANNEL_HINTS = {
             "delivery", "shipping", "parcel", "courier", "logistics", "order_status"
     };
     private static final String[] DELIVERY_KEYWORDS = {
-            "배송", "택배", "운송장", "송장번호", "출고", "배달", "수령", "집하", "로켓배송",
+            "배송", "배송예정", "도착예정", "발송완료", "주문접수", "택배", "운송장", "송장번호", "출고", "배달", "수령", "집하", "로켓배송",
             "delivery", "delivered", "shipped", "shipping", "parcel", "tracking", "courier", "out for delivery", "package arrived"
     };
     private static final String[] PROMO_CHANNEL_HINTS = {
-            "promo", "promotion", "marketing", "ad", "ads", "event", "coupon", "benefit", "newsletter", "recommend"
+            "promo", "promotion", "marketing", "ad", "ads", "event", "coupon", "benefit", "newsletter", "recommend",
+            "recommendation", "recommendations"
     };
     private static final String[] PROMO_KEYWORDS = {
             "(광고)", "[광고]", "광고", "할인", "쿠폰", "특가", "프로모션", "세일", "혜택", "적립", "이벤트", "기획전",
             "promo", "promotion", "discount", "coupon", "sale", "special offer", "deal", "cashback"
     };
     private static final String[] SYSTEM_CHANNEL_HINTS = {
-            "system", "sys", "service", "foreground", "sync", "backup", "update", "status", "alert_system"
+            "system", "sys", "service", "foreground", "sync", "backup", "update", "status", "alert_system",
+            "background", "restriction", "navigation", "car", "ongoing"
     };
     private static final String[] SYSTEM_KEYWORDS = {
-            "시스템", "업데이트", "동기화", "백업", "배터리", "저장공간", "권한", "다운로드 완료", "보안 업데이트",
+            "시스템", "업데이트", "동기화", "백업", "백그라운드", "배터리", "저장공간", "권한", "다운로드 완료", "보안 업데이트",
             "system", "update available", "software update", "syncing", "backup complete", "foreground service", "low battery"
     };
     private static final String[] CHAT_CHANNEL_HINTS = {
             "chat", "talk", "dm", "direct", "direct_message", "group_chat",
+            "new_message", "quiet_new_message", "messages", "messaging",
             "message_channel", "messages_channel", "kakao", "telegram", "slack", "discord", "line"
     };
     private static final String[] CHAT_KEYWORDS = {
@@ -224,6 +257,7 @@ public final class EventRules {
             }
         }
 
+        String normPkg = pkg == null ? "" : pkg.trim().toLowerCase(Locale.US);
         String cat = category == null ? "" : category.trim().toLowerCase(Locale.US);
         String chan = channelId == null ? "" : channelId.trim().toLowerCase(Locale.US);
         String combined = (safe(title) + "\n" + safe(body)).toLowerCase(Locale.US);
@@ -246,11 +280,15 @@ public final class EventRules {
         if (containsChannelHint(chan, PROMO_CHANNEL_HINTS) || containsAny(combined, PROMO_KEYWORDS)) {
             return "promo";
         }
-        if (containsChannelHint(chan, SYSTEM_CHANNEL_HINTS) || containsAny(combined, SYSTEM_KEYWORDS)) {
+        if (KNOWN_SYSTEM_PACKAGES.contains(normPkg)
+                || containsChannelHint(chan, SYSTEM_CHANNEL_HINTS)
+                || containsAny(combined, SYSTEM_KEYWORDS)) {
             return "system";
         }
         // category == "msg" must NOT blindly map to "chat" (SmsReceiver uses category="msg").
-        if (containsChannelHint(chan, CHAT_CHANNEL_HINTS) || containsAny(combined, CHAT_KEYWORDS)) {
+        if (KNOWN_CHAT_PACKAGES.contains(normPkg)
+                || containsChannelHint(chan, CHAT_CHANNEL_HINTS)
+                || containsAny(combined, CHAT_KEYWORDS)) {
             return "chat";
         }
         return "unclassified";

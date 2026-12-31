@@ -67,8 +67,10 @@ public final class EventRules {
             "otp", "2fa", "auth", "verify", "verification", "passcode", "security_code"
     };
     private static final String[] OTP_KEYWORDS = {
-            "인증번호", "인증코드", "본인인증", "보안코드", "일회용 비밀번호", "일회용비밀번호", "확인코드",
-            "verification code", "one-time password", "one-time code", "2fa", "passcode", "otp", "security code"
+            "인증번호", "인증 번호", "인증코드", "인증 코드", "본인인증", "본인 인증", "보안코드", "보안 코드",
+            "일회용 비밀번호", "일회용비밀번호", "확인코드", "확인 코드",
+            "verification code", "one-time password", "one-time code", "2fa", "mfa",
+            "passcode", "otp", "security code", "pin code", "auth code", "login code", "sign-in code"
     };
     private static final String[] PAYMENT_CHANNEL_HINTS = {
             "payment", "pay", "card", "bank", "billing", "finance", "transaction", "account"
@@ -132,7 +134,17 @@ public final class EventRules {
         if (text == null || max <= 0) {
             return "";
         }
-        return text.length() <= max ? text.toString() : text.subSequence(0, max).toString();
+        if (text.length() <= max) {
+            return text.toString();
+        }
+        int end = max;
+        if (end > 0
+                && end < text.length()
+                && Character.isHighSurrogate(text.charAt(end - 1))
+                && Character.isLowSurrogate(text.charAt(end))) {
+            end--;
+        }
+        return end <= 0 ? "" : text.subSequence(0, end).toString();
     }
 
     public static long timestamp(long value, long fallback) {
@@ -361,7 +373,10 @@ public final class EventRules {
         try {
             double seconds = Double.parseDouble(trimmed);
             if (!Double.isNaN(seconds) && !Double.isInfinite(seconds) && seconds >= 0.0) {
-                return Math.round(seconds * 1000.0);
+                if (seconds >= (RETRY_MAX_MS / 1000.0)) {
+                    return RETRY_MAX_MS;
+                }
+                return Math.min(RETRY_MAX_MS, Math.round(seconds * 1000.0));
             }
             return 0L;
         } catch (NumberFormatException ignored) {
@@ -370,7 +385,7 @@ public final class EventRules {
         try {
             ZonedDateTime target = ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME);
             long delta = target.toInstant().toEpochMilli() - nowMs;
-            return Math.max(0L, delta);
+            return Math.max(0L, Math.min(RETRY_MAX_MS, delta));
         } catch (DateTimeParseException ignored) {
             return 0L;
         }
@@ -386,7 +401,8 @@ public final class EventRules {
         }
         int clampedAttempt = Math.max(0, Math.min(attempt, 6));
         long exp = Math.min(RETRY_MAX_MS, RETRY_BASE_MS << clampedAttempt);
-        long delay = Math.max(Math.max(0L, retryAfterMs), exp);
+        long clampedRetry = Math.max(0L, Math.min(RETRY_MAX_MS, retryAfterMs));
+        long delay = Math.min(RETRY_MAX_MS, Math.max(clampedRetry, exp));
         if (status == 0 && offlineMaxMs > 0L) {
             return Math.min(delay, offlineMaxMs);
         }

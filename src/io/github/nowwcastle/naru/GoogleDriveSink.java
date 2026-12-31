@@ -67,7 +67,7 @@ public final class GoogleDriveSink implements StorageSink {
     private DriveClient getClient(Context c) {
         String rt = Config.driveRefreshToken(c);
         String cid = Config.effectiveClientId(c);
-        String cs = Config.customClientSecret(c);
+        String cs = Config.effectiveClientSecret(c);
         String key = cid + "\n" + cs + "\n" + rt;
         synchronized (clientLock) {
             if (cachedClient == null || !cachedTokenKey.equals(key)) {
@@ -78,6 +78,14 @@ public final class GoogleDriveSink implements StorageSink {
         }
     }
 
+    void resetMemoryCaches() {
+        folderCache.clear();
+        synchronized (clientLock) {
+            cachedClient = null;
+            cachedTokenKey = "";
+        }
+    }
+
     private void clearCaches(Context c) {
         folderCache.clear();
         Config.setDriveRootFolderId(c, "");
@@ -85,11 +93,23 @@ public final class GoogleDriveSink implements StorageSink {
     }
 
     public String ensureRootFolder(Context c) throws IOException {
-        return ensureRootFolder(c, getClient(c));
+        long epoch;
+        DriveClient client;
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            epoch = Config.driveAccountEpoch();
+            client = getClient(c);
+        }
+        return ensureRootFolder(c, client, epoch);
     }
 
-    private String ensureRootFolder(Context c, DriveClient client) throws IOException {
-        String cached = Config.driveRootFolderId(c);
+    private String ensureRootFolder(Context c, DriveClient client, long epoch) throws IOException {
+        String cached;
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            if (Config.driveAccountEpoch() != epoch) {
+                throw new DriveException(DriveException.LOCAL, "Drive account changed", 0L);
+            }
+            cached = Config.driveRootFolderId(c);
+        }
         if (cached != null && !cached.isEmpty()) {
             return cached;
         }
@@ -97,7 +117,11 @@ public final class GoogleDriveSink implements StorageSink {
         if (found == null || found.isEmpty()) {
             found = client.createFolder("root", DriveRules.ARCHIVE_NAME);
         }
-        Config.setDriveRootFolderId(c, found);
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            if (Config.driveAccountEpoch() == epoch) {
+                Config.setDriveRootFolderId(c, found);
+            }
+        }
         return found;
     }
 
@@ -132,18 +156,27 @@ public final class GoogleDriveSink implements StorageSink {
     }
 
     public void ensureDriveKit(Context c) throws IOException {
-        DriveClient client = getClient(c);
-        String rootId = ensureRootFolder(c, client);
-        ensureDriveKit(c, client, rootId);
+        long epoch;
+        DriveClient client;
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            epoch = Config.driveAccountEpoch();
+            client = getClient(c);
+        }
+        String rootId = ensureRootFolder(c, client, epoch);
+        ensureDriveKit(c, client, rootId, epoch);
     }
 
-    private void ensureDriveKit(Context c, DriveClient client, String rootId) throws IOException {
-        if (Config.driveKitVersion(c) >= KIT_VERSION) {
-            return;
+    private void ensureDriveKit(Context c, DriveClient client, String rootId, long epoch) throws IOException {
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            if (Config.driveAccountEpoch() != epoch || Config.driveKitVersion(c) >= KIT_VERSION) {
+                return;
+            }
         }
         synchronized (kitLock) {
-            if (Config.driveKitVersion(c) >= KIT_VERSION) {
-                return;
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() != epoch || Config.driveKitVersion(c) >= KIT_VERSION) {
+                    return;
+                }
             }
             byte[] agentsBytes = readAssetBytes(c, "AGENTS.md");
             uploadKitFile(client, rootId, "AGENTS.md", DriveRules.mime("AGENTS.md"), agentsBytes);
@@ -152,8 +185,33 @@ public final class GoogleDriveSink implements StorageSink {
             byte[] naruReadBytes = readAssetBytes(c, "tools/naru_read.py");
             uploadKitFile(client, toolsId, "naru_read.py", DriveRules.mime("naru_read.py"), naruReadBytes);
 
-            Config.setDriveKitVersion(c, KIT_VERSION);
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() == epoch) {
+                    Config.setDriveKitVersion(c, KIT_VERSION);
+                }
+            }
         }
+    }
+
+    private static void putBytesFully(DriveClient client, String sessionUri, byte[] bytes)
+            throws IOException {
+        long total = bytes.length;
+        long offset = 0L;
+        for (int tries = 0; tries < 8; tries++) {
+            ByteArrayInputStream in = new ByteArrayInputStream(bytes);
+            long res = client.put(sessionUri, in, total, offset, 0);
+            if (res == -1L) {
+                return;
+            }
+            if (res <= offset || res > total) {
+                throw new DriveException(
+                        DriveException.LOCAL,
+                        "Resumable upload stalled at offset " + offset + " -> " + res,
+                        0L);
+            }
+            offset = res;
+        }
+        throw new DriveException(DriveException.LOCAL, "Resumable upload exceeded max retry chunks", 0L);
     }
 
     private void uploadKitFile(
@@ -170,7 +228,7 @@ public final class GoogleDriveSink implements StorageSink {
             String newId = client.newId();
             sessionUri = client.startCreate(newId, parentId, name, mime, bytes.length);
         }
-        client.put(sessionUri, new ByteArrayInputStream(bytes), bytes.length, 0L, 0);
+        putBytesFully(client, sessionUri, bytes);
     }
 
     private static byte[] readAssetBytes(Context c, String assetPath) throws IOException {
@@ -192,12 +250,17 @@ public final class GoogleDriveSink implements StorageSink {
         if (rows == null || rows.isEmpty()) {
             return new SinkResult(0, 0L, false);
         }
-        DriveClient client = getClient(c);
+        final long epoch;
+        final DriveClient client;
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            epoch = Config.driveAccountEpoch();
+            client = getClient(c);
+        }
         OutboxStore db = OutboxStore.get(c);
 
         try {
-            String rootId = ensureRootFolder(c, client);
-            ensureDriveKit(c, client, rootId);
+            String rootId = ensureRootFolder(c, client, epoch);
+            ensureDriveKit(c, client, rootId, epoch);
 
             Map<String, List<OutboxStore.EventRow>> byDay =
                     new LinkedHashMap<String, List<OutboxStore.EventRow>>();
@@ -223,7 +286,13 @@ public final class GoogleDriveSink implements StorageSink {
                 String eventsFolderId = ensureFolderPath(client, rootId, month, "events");
                 String fileName = DriveRules.eventFileName(dayKey);
 
-                OutboxStore.DayFileRow df = db.dayFile(dayKey);
+                OutboxStore.DayFileRow df;
+                synchronized (Config.DRIVE_STATE_LOCK) {
+                    if (Config.driveAccountEpoch() != epoch) {
+                        return new SinkResult(0, 0L, false);
+                    }
+                    df = db.dayFile(dayKey);
+                }
                 String fileId = df == null ? "" : EventRules.safe(df.fileId);
                 int created = df == null ? 0 : df.created;
                 String cachedJsonl = df == null ? null : df.cachedJsonl;
@@ -278,7 +347,7 @@ public final class GoogleDriveSink implements StorageSink {
                         try {
                             String session = client.startCreate(
                                     fileId, eventsFolderId, fileName, mime, payload.length);
-                            client.put(session, new ByteArrayInputStream(payload), payload.length, 0L, 0);
+                            putBytesFully(client, session, payload);
                             created = 1;
                         } catch (DriveException ce) {
                             if (ce.isConflict()) {
@@ -293,7 +362,7 @@ public final class GoogleDriveSink implements StorageSink {
                                     updatedJsonl = DriveRules.mergeJsonlById(remoteJsonl, localLines);
                                     payload = updatedJsonl.getBytes(StandardCharsets.UTF_8);
                                     String session = client.startUpdate(fileId, mime, payload.length);
-                                    client.put(session, new ByteArrayInputStream(payload), payload.length, 0L, 0);
+                                    putBytesFully(client, session, payload);
                                     created = 1;
                                 } else {
                                     throw ce;
@@ -304,22 +373,38 @@ public final class GoogleDriveSink implements StorageSink {
                         }
                     } else {
                         String session = client.startUpdate(fileId, mime, payload.length);
-                        client.put(session, new ByteArrayInputStream(payload), payload.length, 0L, 0);
+                        putBytesFully(client, session, payload);
                     }
                 }
 
-                db.upsertDayFile(dayKey, fileId, created, updatedJsonl, dayMaxSeq);
-                db.advanceSinkCursor(id(), dayMaxSeq);
+                synchronized (Config.DRIVE_STATE_LOCK) {
+                    if (Config.driveAccountEpoch() != epoch) {
+                        return new SinkResult(0, 0L, false);
+                    }
+                    db.upsertDayFile(dayKey, fileId, created, updatedJsonl, dayMaxSeq);
+                }
                 if (dayMaxSeq > maxSeq) {
                     maxSeq = dayMaxSeq;
                 }
             }
 
-            Config.setLastDriveFlushMs(c, System.currentTimeMillis());
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() != epoch) {
+                    return new SinkResult(0, 0L, false);
+                }
+                if (maxSeq > 0L) {
+                    db.advanceSinkCursor(id(), maxSeq);
+                }
+                Config.setLastDriveFlushMs(c, System.currentTimeMillis());
+            }
             return new SinkResult(totalDelivered, maxSeq, false);
         } catch (DriveException e) {
             if (e.isNotFound()) {
-                clearCaches(c);
+                synchronized (Config.DRIVE_STATE_LOCK) {
+                    if (Config.driveAccountEpoch() == epoch) {
+                        clearCaches(c);
+                    }
+                }
             }
             throw e;
         }
@@ -331,12 +416,19 @@ public final class GoogleDriveSink implements StorageSink {
             OutboxStore.AudioUploadRow row,
             String driveRelPath,
             boolean encrypted) {
+        boolean mask = Config.maskSensitive(c);
+        String outRelPath = mask ? Masker.maskText(row.relPath) : row.relPath;
+        String outDrivePath = mask ? Masker.maskText(driveRelPath) : driveRelPath;
         Map<String, Object> audioInfo = new LinkedHashMap<String, Object>();
-        audioInfo.put("rel_path", row.relPath);
-        audioInfo.put("drive_rel_path", driveRelPath);
+        audioInfo.put("rel_path", outRelPath);
+        audioInfo.put("drive_rel_path", outDrivePath);
         audioInfo.put("size_bytes", Long.valueOf(row.size));
         audioInfo.put("mtime_ms", Long.valueOf(row.mtimeMs));
         audioInfo.put("encrypted", Boolean.valueOf(encrypted));
+        String sha256Hex = computeDocSha256(c, Uri.parse(row.docUri));
+        if (sha256Hex != null && !sha256Hex.isEmpty()) {
+            audioInfo.put("sha256", sha256Hex);
+        }
 
         Map<String, Object> extra = new LinkedHashMap<String, Object>();
         extra.put("audio", audioInfo);
@@ -344,7 +436,7 @@ public final class GoogleDriveSink implements StorageSink {
         String canonical = EventRules.canonicalIdentityAudio(row.docUri, row.size, row.mtimeMs);
         boolean inserted = db.enqueueBuiltEvent(
                 c, row.mtimeMs, "audio_meta", "", "Recordings", "recordings", "service",
-                "", "", extractFileName(row.relPath), driveRelPath, "system", canonical, extra);
+                "", "", extractFileName(outRelPath), outDrivePath, "system", canonical, extra);
         if (inserted) {
             SinkDispatcher.onEventQueued(c);
         }
@@ -353,24 +445,52 @@ public final class GoogleDriveSink implements StorageSink {
     @Override
     public void uploadNextAudio(Context c, OutboxStore db) throws IOException {
         long now = System.currentTimeMillis();
-        OutboxStore.AudioUploadRow row = db.nextAudioUpload(now);
-        if (row == null) {
-            return;
+        final long epoch;
+        final OutboxStore.AudioUploadRow row;
+        final DriveClient client;
+        final boolean encryptAudio;
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            epoch = Config.driveAccountEpoch();
+            row = db.nextAudioUpload(now);
+            if (row == null) {
+                return;
+            }
+            client = getClient(c);
+            encryptAudio = Config.encryptAudio(c);
         }
         if (now - row.mtimeMs < EventRules.STABLE_AGE_MS) {
             row.nextTryMs = row.mtimeMs + EventRules.STABLE_AGE_MS;
-            db.updateAudioUpload(row);
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() == epoch) {
+                    db.updateAudioUpload(row);
+                }
+            }
             return;
         }
 
         Uri docUri = Uri.parse(row.docUri);
         SafAudioCollector.DocMeta meta = SafAudioCollector.queryDocMeta(c, docUri);
-        if (meta == null || meta.size <= 0L) {
-            deleteStagingFile(row.stagingPath);
-            row.state = OutboxStore.AUDIO_STATE_FAILED;
-            row.sessionUri = null;
-            row.stagingPath = null;
-            db.updateAudioUpload(row);
+        if (meta == null) {
+            row.attempts++;
+            row.nextTryMs = System.currentTimeMillis() + EventRules.retryDelayMs(
+                    0, row.attempts, 0L, DriveRules.OFFLINE_RETRY_MAX_MS);
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() == epoch) {
+                    db.updateAudioUpload(row);
+                }
+            }
+            return;
+        }
+        if (meta.size <= 0L) {
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() == epoch) {
+                    deleteStagingFile(row.stagingPath);
+                    row.state = OutboxStore.AUDIO_STATE_FAILED;
+                    row.sessionUri = null;
+                    row.stagingPath = null;
+                    db.updateAudioUpload(row);
+                }
+            }
             return;
         }
 
@@ -381,12 +501,15 @@ public final class GoogleDriveSink implements StorageSink {
             row.sessionUri = null;
             if (now - meta.mtimeMs < EventRules.STABLE_AGE_MS) {
                 row.nextTryMs = meta.mtimeMs + EventRules.STABLE_AGE_MS;
-                db.updateAudioUpload(row);
+                synchronized (Config.DRIVE_STATE_LOCK) {
+                    if (Config.driveAccountEpoch() == epoch) {
+                        db.updateAudioUpload(row);
+                    }
+                }
                 return;
             }
         }
 
-        boolean encryptAudio = Config.encryptAudio(c);
         File stagingFile = null;
         long totalBytes;
         String baseName = extractFileName(row.relPath);
@@ -413,40 +536,62 @@ public final class GoogleDriveSink implements StorageSink {
                     row.sessionUri = null;
                     row.fileId = null;
                     File tmpStaging = new File(stagingDir, docHash + ".naru.tmp");
-                    Crypto.KeySet keySet = Config.getKeySet(c);
-                    try (InputStream in = c.getContentResolver().openInputStream(docUri);
-                         FileOutputStream fos = new FileOutputStream(tmpStaging, false)) {
-                        if (in == null) {
-                            throw new DriveException(DriveException.LOCAL, "Cannot open SAF audio stream", 0L);
+                    boolean tmpRenamed = false;
+                    try {
+                        Crypto.KeySet keySet = Config.getKeySet(c);
+                        try (InputStream in = c.getContentResolver().openInputStream(docUri);
+                             FileOutputStream fos = new FileOutputStream(tmpStaging, false)) {
+                            if (in == null) {
+                                throw new DriveException(DriveException.LOCAL, "Cannot open SAF audio stream", 0L);
+                            }
+                            Crypto.encryptStream(keySet, in, fos);
                         }
-                        Crypto.encryptStream(keySet, in, fos);
-                    }
-                    if (stagingFile.exists()) {
-                        stagingFile.delete();
-                    }
-                    if (!tmpStaging.renameTo(stagingFile)) {
-                        throw new IOException("Failed to finalize staging file " + stagingFile.getName());
+                        if (stagingFile.exists()) {
+                            stagingFile.delete();
+                        }
+                        if (!tmpStaging.renameTo(stagingFile)) {
+                            throw new IOException("Failed to finalize staging file " + stagingFile.getName());
+                        }
+                        tmpRenamed = true;
+                    } finally {
+                        if (!tmpRenamed && tmpStaging.exists()) {
+                            tmpStaging.delete();
+                        }
                     }
                     row.stagingPath = stagingFile.getAbsolutePath();
                     row.encSize = stagingFile.length();
-                    db.updateAudioUpload(row);
+                    synchronized (Config.DRIVE_STATE_LOCK) {
+                        if (Config.driveAccountEpoch() != epoch) {
+                            deleteStagingFile(stagingFile.getAbsolutePath());
+                            return;
+                        }
+                        db.updateAudioUpload(row);
+                    }
                 }
 
                 totalBytes = row.encSize;
                 driveName = baseName + ".naru";
                 mime = "application/octet-stream";
             } else {
-                deleteStagingFile(row.stagingPath);
-                row.stagingPath = null;
-                row.encSize = 0L;
+                synchronized (Config.DRIVE_STATE_LOCK) {
+                    if (Config.driveAccountEpoch() != epoch) {
+                        return;
+                    }
+                    if (row.stagingPath != null || row.encSize > 0L) {
+                        row.sessionUri = null;
+                        row.fileId = null;
+                    }
+                    deleteStagingFile(row.stagingPath);
+                    row.stagingPath = null;
+                    row.encSize = 0L;
+                }
                 totalBytes = row.size;
                 driveName = baseName;
                 mime = DriveRules.mime(baseName);
             }
 
-            DriveClient client = getClient(c);
-            String rootId = ensureRootFolder(c, client);
-            ensureDriveKit(c, client, rootId);
+            String rootId = ensureRootFolder(c, client, epoch);
+            ensureDriveKit(c, client, rootId, epoch);
             String folderPath = DriveRules.recordingsRelPath(row.month, row.relPath);
             String targetFolderId = ensureFolderPath(client, rootId, folderPath.split("/"));
 
@@ -457,6 +602,7 @@ public final class GoogleDriveSink implements StorageSink {
                 } catch (DriveException e) {
                     if (e.status == 404 || e.status == 410) {
                         row.sessionUri = null;
+                        row.fileId = null;
                         offset = 0L;
                     } else {
                         throw e;
@@ -469,9 +615,31 @@ public final class GoogleDriveSink implements StorageSink {
                     if (row.fileId == null || row.fileId.isEmpty()) {
                         row.fileId = client.newId();
                     }
-                    row.sessionUri = client.startCreate(
-                            row.fileId, targetFolderId, driveName, mime, row.mtimeMs, totalBytes);
-                    db.updateAudioUpload(row);
+                    try {
+                        row.sessionUri = client.startCreate(
+                                row.fileId, targetFolderId, driveName, mime, row.mtimeMs, totalBytes);
+                    } catch (DriveException ce) {
+                        if (ce.isConflict()) {
+                            String existingId = client.findFile(targetFolderId, driveName);
+                            if (existingId != null && !existingId.isEmpty()) {
+                                row.fileId = existingId;
+                                row.sessionUri = client.startUpdate(
+                                        existingId, mime, row.mtimeMs, totalBytes);
+                            } else {
+                                row.fileId = client.newId();
+                                row.sessionUri = client.startCreate(
+                                        row.fileId, targetFolderId, driveName, mime, row.mtimeMs, totalBytes);
+                            }
+                        } else {
+                            throw ce;
+                        }
+                    }
+                    synchronized (Config.DRIVE_STATE_LOCK) {
+                        if (Config.driveAccountEpoch() != epoch) {
+                            return;
+                        }
+                        db.updateAudioUpload(row);
+                    }
                     offset = 0L;
                 }
 
@@ -484,38 +652,89 @@ public final class GoogleDriveSink implements StorageSink {
                     long res = client.put(
                             row.sessionUri, uploadIn, totalBytes, offset, DriveRules.AUDIO_CHUNK_SIZE);
                     if (res != -1L) {
-                        db.updateAudioUpload(row);
+                        if (res <= offset) {
+                            row.attempts++;
+                            row.nextTryMs = System.currentTimeMillis() + EventRules.retryDelayMs(
+                                    0, row.attempts, 0L, DriveRules.OFFLINE_RETRY_MAX_MS);
+                        } else {
+                            row.attempts = 0;
+                            row.nextTryMs = System.currentTimeMillis();
+                        }
+                        synchronized (Config.DRIVE_STATE_LOCK) {
+                            if (Config.driveAccountEpoch() == epoch) {
+                                db.updateAudioUpload(row);
+                            }
+                        }
                         return;
                     }
                 }
             }
 
-            deleteStagingFile(row.stagingPath);
-            row.state = OutboxStore.AUDIO_STATE_DONE;
-            row.sessionUri = null;
-            row.stagingPath = null;
-            row.doneMs = System.currentTimeMillis();
-            db.updateAudioUpload(row);
+            boolean committed = false;
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() == epoch) {
+                    deleteStagingFile(row.stagingPath);
+                    row.state = OutboxStore.AUDIO_STATE_DONE;
+                    row.sessionUri = null;
+                    row.stagingPath = null;
+                    row.doneMs = System.currentTimeMillis();
+                    db.updateAudioUpload(row);
+                    committed = true;
+                }
+            }
+            if (!committed) {
+                return;
+            }
 
             enqueueAudioMetaEvent(c, db, row, folderPath + "/" + driveName, encryptAudio);
         } catch (DriveException e) {
-            if (e.isNotFound()) {
-                clearCaches(c);
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() == epoch) {
+                    if (e.isNotFound()) {
+                        clearCaches(c);
+                    }
+                    if (e.isNotFound() || e.status == 410) {
+                        row.sessionUri = null;
+                        row.fileId = null;
+                    } else if (e.isLocalError()) {
+                        row.sessionUri = null;
+                    }
+                    row.attempts++;
+                    row.nextTryMs = System.currentTimeMillis() + EventRules.retryDelayMs(
+                            e.status, row.attempts, e.retryAfterMs, DriveRules.OFFLINE_RETRY_MAX_MS);
+                    db.updateAudioUpload(row);
+                }
             }
-            if (e.isNotFound() || e.status == 410 || e.isLocalError()) {
-                row.sessionUri = null;
-            }
-            row.attempts++;
-            row.nextTryMs = System.currentTimeMillis() + EventRules.retryDelayMs(
-                    e.status, row.attempts, e.retryAfterMs, DriveRules.OFFLINE_RETRY_MAX_MS);
-            db.updateAudioUpload(row);
             throw e;
         } catch (IOException e) {
-            row.attempts++;
-            row.nextTryMs = System.currentTimeMillis() + EventRules.retryDelayMs(
-                    0, row.attempts, 0L, DriveRules.OFFLINE_RETRY_MAX_MS);
-            db.updateAudioUpload(row);
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() == epoch) {
+                    row.attempts++;
+                    row.nextTryMs = System.currentTimeMillis() + EventRules.retryDelayMs(
+                            0, row.attempts, 0L, DriveRules.OFFLINE_RETRY_MAX_MS);
+                    db.updateAudioUpload(row);
+                }
+            }
             throw e;
+        }
+    }
+
+    private static String computeDocSha256(Context c, Uri docUri) {
+        try (InputStream in = c.getApplicationContext().getContentResolver().openInputStream(docUri)) {
+            if (in == null) {
+                return "";
+            }
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[65536];
+            int r;
+            while ((r = in.read(buf)) >= 0) {
+                if (r > 0) {
+                    md.update(buf, 0, r);
+                }
+            }
+            return Crypto.hexLower(md.digest());
+        } catch (Exception ignored) {
+            return "";
         }
     }
 

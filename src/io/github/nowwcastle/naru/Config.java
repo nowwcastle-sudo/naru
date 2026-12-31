@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Thread-safe MODE_PRIVATE SharedPreferences configuration for Naru v2.0.
@@ -36,6 +37,8 @@ public final class Config {
     private static final String K_PKCE_STATE = "pkce_state";
     private static final String K_PKCE_CLIENT_ID = "pkce_client_id";
     private static final String K_PKCE_REDIRECT_URI = "pkce_redirect_uri";
+    private static final String K_PKCE_STARTED_MS = "pkce_started_ms";
+    static final long PKCE_TTL_MS = 10L * 60_000L;
 
     private static final String K_DRIVE_REFRESH = "drive_refresh_token";
     private static final String K_DRIVE_EMAIL = "drive_email";
@@ -58,7 +61,13 @@ public final class Config {
     private static final String K_WEBHOOK_TAG_FILTERS = "webhook_tag_filters_json";
 
     private static final Object KEY_LOCK = new Object();
+    static final Object DRIVE_STATE_LOCK = new Object();
+    private static final AtomicLong DRIVE_ACCOUNT_EPOCH = new AtomicLong(0L);
     private static volatile Boolean cachedIsFull;
+
+    static long driveAccountEpoch() {
+        return DRIVE_ACCOUNT_EPOCH.get();
+    }
 
     private Config() {}
 
@@ -231,12 +240,23 @@ public final class Config {
 
     public static void setCustomClientId(Context c, String clientId) {
         String val = clientId == null ? "" : clientId.trim();
-        prefs(c).edit().putString(K_CUSTOM_CLIENT_ID, val).apply();
+        SharedPreferences.Editor ed = prefs(c).edit().putString(K_CUSTOM_CLIENT_ID, val);
+        if (val.isEmpty() && hasBuiltInClientId()) {
+            ed.remove(K_OAUTH_REDIRECT_MODE);
+        }
+        ed.apply();
     }
 
     public static String customClientSecret(Context c) {
         String s = prefs(c).getString(K_CUSTOM_CLIENT_SECRET, "");
         return s == null ? "" : s.trim();
+    }
+
+    public static String effectiveClientSecret(Context c) {
+        if (customClientId(c).isEmpty()) {
+            return "";
+        }
+        return customClientSecret(c);
     }
 
     public static void setCustomClientSecret(Context c, String clientSecret) {
@@ -254,8 +274,12 @@ public final class Config {
         if (p.contains(K_OAUTH_REDIRECT_MODE)) {
             return normalizeRedirectMode(p.getString(K_OAUTH_REDIRECT_MODE, OAuthPkce.REDIRECT_MODE_LOOPBACK));
         }
-        if (customClientId(c).isEmpty() && SettingsTab.isReverseRedirectSupported(c, effectiveClientId(c))) {
+        String effCid = effectiveClientId(c);
+        if (SettingsTab.isReverseRedirectSupported(c, effCid)) {
             return OAuthPkce.REDIRECT_MODE_REVERSE;
+        }
+        if (!effCid.isEmpty() && customClientSecret(c).isEmpty()) {
+            return OAuthPkce.REDIRECT_MODE_CUSTOM;
         }
         return OAuthPkce.REDIRECT_MODE_LOOPBACK;
     }
@@ -299,7 +323,22 @@ public final class Config {
                 .putString(K_PKCE_STATE, state == null ? "" : state)
                 .putString(K_PKCE_CLIENT_ID, clientId == null ? "" : clientId)
                 .putString(K_PKCE_REDIRECT_URI, effectiveRedirect)
+                .putLong(K_PKCE_STARTED_MS, System.currentTimeMillis())
                 .commit();
+    }
+
+    public static boolean hasActivePkceSession(Context c) {
+        SharedPreferences p = prefs(c);
+        String state = p.getString(K_PKCE_STATE, "");
+        String verifier = p.getString(K_PKCE_VERIFIER, "");
+        long started = p.getLong(K_PKCE_STARTED_MS, 0L);
+        if (state == null || state.isEmpty() || verifier == null || verifier.isEmpty()) {
+            return false;
+        }
+        if (started <= 0L) {
+            return false;
+        }
+        return (System.currentTimeMillis() - started) <= PKCE_TTL_MS;
     }
 
     public static String pkceVerifier(Context c) {
@@ -315,8 +354,8 @@ public final class Config {
     }
 
     public static String pkceRedirectUri(Context c) {
-        String s = prefs(c).getString(K_PKCE_REDIRECT_URI, OAuthPkce.REDIRECT_URI);
-        return (s == null || s.trim().isEmpty()) ? OAuthPkce.REDIRECT_URI : s.trim();
+        String s = prefs(c).getString(K_PKCE_REDIRECT_URI, "");
+        return s == null ? "" : s.trim();
     }
 
     public static void clearPkcePending(Context c) {
@@ -325,7 +364,18 @@ public final class Config {
                 .remove(K_PKCE_STATE)
                 .remove(K_PKCE_CLIENT_ID)
                 .remove(K_PKCE_REDIRECT_URI)
+                .remove(K_PKCE_STARTED_MS)
                 .commit();
+    }
+
+    public static void clearPkcePendingIfState(Context c, String expectedState) {
+        if (expectedState == null || expectedState.isEmpty()) {
+            return;
+        }
+        String current = pkceState(c);
+        if (expectedState.equals(current)) {
+            clearPkcePending(c);
+        }
     }
 
     public static String driveRefreshToken(Context c) {
@@ -363,9 +413,41 @@ public final class Config {
     }
 
     public static void saveDriveConnection(Context c, String refreshToken, String email) {
+        String newRt = refreshToken == null ? "" : refreshToken.trim();
+        String newEmail = email == null ? "" : email.trim();
+        String oldRt = driveRefreshToken(c);
+        String oldEmail = driveEmail(c);
+        boolean emailChanged = !oldEmail.isEmpty() && !newEmail.isEmpty()
+                && !oldEmail.equalsIgnoreCase(newEmail);
+        boolean emailLostOnNewToken = !oldEmail.isEmpty() && newEmail.isEmpty()
+                && !oldRt.isEmpty() && !oldRt.equals(newRt);
+        boolean tokenChanged = !oldRt.isEmpty() && !newRt.isEmpty() && !oldRt.equals(newRt);
+        boolean switchedAccount = emailChanged || emailLostOnNewToken
+                || (oldEmail.isEmpty() && tokenChanged);
+
+        if (switchedAccount) {
+            synchronized (DRIVE_STATE_LOCK) {
+                DRIVE_ACCOUNT_EPOCH.incrementAndGet();
+                prefs(c).edit()
+                        .putString(K_DRIVE_REFRESH, newRt)
+                        .putString(K_DRIVE_EMAIL, newEmail)
+                        .remove(K_DRIVE_ROOT_ID)
+                        .putInt(K_DRIVE_KIT_VER, 0)
+                        .putBoolean(K_DRIVE_PAUSED, false)
+                        .commit();
+                try {
+                    OutboxStore.get(c).clearDriveAccountState();
+                } catch (Exception ignored) {
+                    // Best-effort local state reset.
+                }
+                SinkDispatcher.resetDriveCaches();
+            }
+            OAuthCoordinator.revokeTokenAsync(oldRt);
+            return;
+        }
         prefs(c).edit()
-                .putString(K_DRIVE_REFRESH, refreshToken == null ? "" : refreshToken.trim())
-                .putString(K_DRIVE_EMAIL, email == null ? "" : email.trim())
+                .putString(K_DRIVE_REFRESH, newRt)
+                .putString(K_DRIVE_EMAIL, newEmail)
                 .putBoolean(K_DRIVE_PAUSED, false)
                 .commit();
     }
@@ -375,13 +457,25 @@ public final class Config {
     }
 
     public static void disconnectDrive(Context c) {
-        prefs(c).edit()
-                .remove(K_DRIVE_REFRESH)
-                .remove(K_DRIVE_EMAIL)
-                .remove(K_DRIVE_ROOT_ID)
-                .putInt(K_DRIVE_KIT_VER, 0)
-                .putBoolean(K_DRIVE_PAUSED, false)
-                .commit();
+        String oldToken;
+        synchronized (DRIVE_STATE_LOCK) {
+            DRIVE_ACCOUNT_EPOCH.incrementAndGet();
+            oldToken = driveRefreshToken(c);
+            prefs(c).edit()
+                    .remove(K_DRIVE_REFRESH)
+                    .remove(K_DRIVE_EMAIL)
+                    .remove(K_DRIVE_ROOT_ID)
+                    .putInt(K_DRIVE_KIT_VER, 0)
+                    .putBoolean(K_DRIVE_PAUSED, false)
+                    .commit();
+            try {
+                OutboxStore.get(c).clearDriveAccountState();
+            } catch (Exception ignored) {
+                // Best-effort local state reset.
+            }
+            SinkDispatcher.resetDriveCaches();
+        }
+        OAuthCoordinator.revokeTokenAsync(oldToken);
     }
 
     public static int driveKitVersion(Context c) {
@@ -424,12 +518,19 @@ public final class Config {
                 // Best-effort release if permission was already revoked or unavailable.
             }
         }
-        long now = System.currentTimeMillis();
+        long existingSince = p.getLong(K_AUDIO_SINCE_MS, 0L);
+        boolean sameUri = !newUriStr.isEmpty() && newUriStr.equals(oldUriStr);
+        long nextSince = (sameUri && existingSince > 0L) ? existingSince : System.currentTimeMillis();
         p.edit()
                 .putString(K_SAF_TREE_URI, newUriStr)
                 .putString(K_SAF_TREE_LABEL, label == null ? "" : label)
-                .putLong(K_AUDIO_SINCE_MS, now)
+                .putLong(K_AUDIO_SINCE_MS, nextSince)
                 .commit();
+        try {
+            OutboxStore.get(c).resetFailedAudioUploads();
+        } catch (Exception ignored) {
+            // Best-effort retry reset.
+        }
     }
 
     public static Set<String> excludedApps(Context c) {
@@ -512,7 +613,7 @@ public final class Config {
     }
 
     public static DriveClient newDriveClient(Context c) {
-        return new DriveClient(driveRefreshToken(c), effectiveClientId(c), customClientSecret(c));
+        return new DriveClient(driveRefreshToken(c), effectiveClientId(c), effectiveClientSecret(c));
     }
 
     private static Set<String> cleanSet(Set<String> src) {

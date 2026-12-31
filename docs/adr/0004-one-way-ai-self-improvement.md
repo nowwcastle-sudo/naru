@@ -15,12 +15,12 @@ Enforce a strict **one-way self-improvement loop**:
 
 1. **Phone Side (`Tab 2: 미분류 빠른 교정`)**:
    - Group recent (48h, rolling max 50) unclassified events by `(pkg, channel_id, sender)`.
-   - Tapping a tag (`payment`, `delivery`, `chat`, `promo`, `system`, `ignore`, or custom) updates on-device `tag_overrides` immediately (`O(1)` `ConcurrentHashMap`) and enqueues an encrypted `kind: "tag_feedback"` event into `outbox.db`.
+   - Tapping a tag (`otp`, `payment`, `delivery`, `chat`, `promo`, `system`, `ignore`, or custom) updates on-device `tag_overrides` immediately (`O(1)` `ConcurrentHashMap`, supporting exact sender or `pkg|channel|*` wildcard) and enqueues an encrypted `kind: "tag_feedback"` event into `outbox.db`.
    - The Android app **never** downloads or evaluates `rules/ai_rules.json.naru` or external regexes.
 2. **AI / Desktop Side (`drive_kit/tools/naru_read.py` & `AGENTS.md`)**:
    - `pending-feedback` surfaces `tag_feedback` events not yet recorded in `rules/ai_rules.json.naru` `applied_feedback_ids`.
    - `add-rule` validates every `--pattern` through a multi-stage ReDoS guard (256-char limit, static rejection of nested quantifiers and overlapping quantified alternations, plus timed adversarial probes) and supports mandatory `--dry-run` previews before persisting encrypted `rules/ai_rules.json.naru`.
-   - `--retroactive` reclassifies local `YYYY-MM/events/*.jsonl` archives while leaving `tag_feedback` records untouched and preserving original `id` and `ts_ms` (re-encrypting modified encrypted lines with fresh 12-byte nonces).
+   - `--retroactive` stages all modified `YYYY-MM/events/*.jsonl` files in memory before atomically committing, leaving `tag_feedback` and `audio_meta` records untouched and preserving original `id` and `ts_ms` (re-encrypting modified encrypted lines with fresh 12-byte nonces).
 
 ## Consequences
 

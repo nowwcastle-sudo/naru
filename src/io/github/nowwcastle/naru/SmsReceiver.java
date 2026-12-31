@@ -82,6 +82,8 @@ public final class SmsReceiver extends BroadcastReceiver {
             public void run() {
                 try {
                     processGrouped(appCtx, grouped);
+                } catch (Exception ignored) {
+                    // Never allow SMS worker thread to crash receiver.
                 } finally {
                     pr.finish();
                 }

@@ -112,7 +112,15 @@ public final class DriveRules {
             return 0L;
         }
         Matcher m = RANGE_PATTERN.matcher(rangeHeader);
-        return m.matches() ? Long.parseLong(m.group(1)) + 1L : 0L;
+        if (!m.matches()) {
+            return 0L;
+        }
+        try {
+            long end = Long.parseLong(m.group(1));
+            return end == Long.MAX_VALUE ? Long.MAX_VALUE : end + 1L;
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
     }
 
     public static String contentRange(long from, long total) {

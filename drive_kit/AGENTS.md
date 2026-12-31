@@ -12,7 +12,7 @@ You are reading `Naru_Archive/`, a user-owned encrypted mobile context archive c
    - Pass `NARU_KEY` exclusively via the `NARU_KEY` environment variable (never inline in persistent scripts or logs).
 3. **Always Use `tools/naru_read.py`**:
    - Use `python3 tools/naru_read.py` for all archive operations instead of ad-hoc parsing or manual decryption:
-     - `query` — search/filter decrypted daily `YYYY-MM/events/*.jsonl` events (`--since`, `--until`, `--tag`, `--app`, `--kind`, `--json`).
+     - `query` — search/filter decrypted daily `YYYY-MM/events/*.jsonl` events (`--since`, `--until`, `--tag`, `--app`, `--kind`, `--strict-encrypted`, `--json`).
      - `decrypt-audio` — streaming 64KB AEAD decryption of `.m4a.naru` recordings into temporary audio files (delete decrypted audio promptly after processing).
      - `pending-feedback` — inspect `kind == "tag_feedback"` events not yet incorporated into `rules/ai_rules.json.naru`.
      - `add-rule` — add classification rules to `rules/ai_rules.json.naru` and optionally reclassify local events with `--retroactive`.

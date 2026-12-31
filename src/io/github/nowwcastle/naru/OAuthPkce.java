@@ -1,10 +1,9 @@
 package io.github.nowwcastle.naru;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
@@ -44,11 +43,13 @@ public final class OAuthPkce {
     public static final String SCOPE = "https://www.googleapis.com/auth/drive.file";
     public static final String AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
     public static final String TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
+    public static final String REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke";
 
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 30_000;
     private static final int MAX_BODY_BYTES = 256 * 1024;
-    private static final int MAX_HEADER_LINES = 64;
+    private static final int MAX_HEADER_BYTES = 16 * 1024;
+    private static final int MAX_ERROR_DESC_CHARS = 160;
     private static final SecureRandom RNG = new SecureRandom();
 
     private OAuthPkce() {}
@@ -84,14 +85,20 @@ public final class OAuthPkce {
                 + "<body><h3>Naru</h3><p>Google Drive authentication complete. "
                 + "You can close this browser tab and return to Naru.</p></body></html>"
         ).getBytes(StandardCharsets.UTF_8);
+        private static final byte[] ERR_HTML_BYTES = (
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Naru</title></head>"
+                + "<body><h3>Naru</h3><p>Google Drive authentication was cancelled or failed. "
+                + "Return to Naru for details.</p></body></html>"
+        ).getBytes(StandardCharsets.UTF_8);
 
         private final ServerSocket serverSocket;
         private final int port;
         private final String redirectUri;
         private volatile boolean closed;
+        private volatile Socket activeClient;
 
         public LoopbackReceiver() throws IOException {
-            this.serverSocket = new ServerSocket(0, 1, InetAddress.getByName(LOOPBACK_HOST));
+            this.serverSocket = new ServerSocket(0, 16, InetAddress.getByName(LOOPBACK_HOST));
             this.port = this.serverSocket.getLocalPort();
             this.redirectUri = loopbackRedirectUri(this.port);
         }
@@ -113,10 +120,14 @@ public final class OAuthPkce {
         }
 
         public String awaitCallback(long timeoutMs) throws IOException {
-            return awaitRedirectUri(timeoutMs);
+            return awaitRedirectUri(timeoutMs, null);
         }
 
         public String awaitRedirectUri(long timeoutMs) throws IOException {
+            return awaitRedirectUri(timeoutMs, null);
+        }
+
+        public String awaitRedirectUri(long timeoutMs, String expectedState) throws IOException {
             if (closed || serverSocket.isClosed()) {
                 throw new IOException("LoopbackReceiver is closed");
             }
@@ -129,36 +140,94 @@ public final class OAuthPkce {
                 int soTimeout = remaining > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) remaining;
                 serverSocket.setSoTimeout(soTimeout);
                 Socket socket = serverSocket.accept();
+                activeClient = socket;
                 try (Socket client = socket) {
-                    client.setSoTimeout(2000);
-                    String target = readCallbackTarget(client.getInputStream());
+                    long connDeadline = Math.min(deadline, System.currentTimeMillis() + 2000L);
+                    String target = readCallbackTarget(client, connDeadline);
                     if (target == null) {
                         writeHttpResponse(client.getOutputStream(),
                                 "404 Not Found", "text/plain; charset=UTF-8",
                                 "Not Found".getBytes(StandardCharsets.UTF_8));
                         continue;
                     }
+                    int qIdx = target.indexOf('?');
+                    String rawQuery = qIdx >= 0 ? target.substring(qIdx + 1) : "";
+                    Map<String, String> qParams;
+                    try {
+                        qParams = parseQuery(rawQuery);
+                    } catch (IllegalArgumentException badEnc) {
+                        writeHttpResponse(client.getOutputStream(),
+                                "400 Bad Request", "text/plain; charset=UTF-8",
+                                "Malformed query encoding".getBytes(StandardCharsets.UTF_8));
+                        continue;
+                    }
+                    if (expectedState != null && !expectedState.isEmpty()) {
+                        String gotState = qParams.get("state");
+                        if (!constantTimeEquals(expectedState, gotState)) {
+                            writeHttpResponse(client.getOutputStream(),
+                                    "400 Bad Request", "text/plain; charset=UTF-8",
+                                    "Invalid OAuth state".getBytes(StandardCharsets.UTF_8));
+                            continue;
+                        }
+                    }
+                    String oauthErr = qParams.get("error");
+                    boolean hasErr = oauthErr != null && !oauthErr.isEmpty();
                     writeHttpResponse(client.getOutputStream(),
-                            "200 OK", "text/html; charset=UTF-8", OK_HTML_BYTES);
+                            "200 OK", "text/html; charset=UTF-8",
+                            hasErr ? ERR_HTML_BYTES : OK_HTML_BYTES);
                     return "http://" + LOOPBACK_HOST + ":" + port + target;
                 } catch (SocketTimeoutException ignored) {
                     // Ignore stalled pre-connect socket and keep waiting until deadline.
+                } catch (IOException ignored) {
+                    // Ignore transient browser pre-connect EOF/reset and keep waiting.
+                } finally {
+                    activeClient = null;
                 }
             }
             throw new IOException("LoopbackReceiver closed before callback");
         }
 
-        private static String readCallbackTarget(InputStream in) throws IOException {
-            BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.US_ASCII));
-            String requestLine = reader.readLine();
-            if (requestLine == null) {
-                return null;
-            }
-            for (int i = 0; i < MAX_HEADER_LINES; i++) {
-                String line = reader.readLine();
-                if (line == null || line.isEmpty()) {
+        private static String readCallbackTarget(Socket client, long connDeadlineMs) throws IOException {
+            InputStream in = client.getInputStream();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream(512);
+            int total = 0;
+            int prev3 = 0, prev2 = 0, prev1 = 0;
+            boolean headerDone = false;
+            while (total < MAX_HEADER_BYTES) {
+                long rem = connDeadlineMs - System.currentTimeMillis();
+                if (rem <= 0L) {
+                    throw new SocketTimeoutException("Loopback header read deadline exceeded");
+                }
+                client.setSoTimeout((int) Math.min(rem, 2000L));
+                int b = in.read();
+                if (b < 0) {
                     break;
                 }
+                buf.write(b);
+                total++;
+                if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && b == '\n') {
+                    headerDone = true;
+                    break;
+                }
+                if (prev1 == '\n' && b == '\n') {
+                    headerDone = true;
+                    break;
+                }
+                prev3 = prev2;
+                prev2 = prev1;
+                prev1 = b;
+            }
+            if (total == 0) {
+                return null;
+            }
+            if (!headerDone && total >= MAX_HEADER_BYTES) {
+                return null;
+            }
+            String headers = new String(buf.toByteArray(), StandardCharsets.US_ASCII);
+            int nl = headers.indexOf('\n');
+            String requestLine = nl >= 0 ? headers.substring(0, nl) : headers;
+            if (requestLine.endsWith("\r")) {
+                requestLine = requestLine.substring(0, requestLine.length() - 1);
             }
             int sp1 = requestLine.indexOf(' ');
             if (sp1 <= 0) {
@@ -194,6 +263,15 @@ public final class OAuthPkce {
         @Override
         public void close() throws IOException {
             closed = true;
+            Socket c = activeClient;
+            activeClient = null;
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (IOException ignored) {
+                    // Best-effort close.
+                }
+            }
             serverSocket.close();
         }
     }
@@ -210,7 +288,7 @@ public final class OAuthPkce {
         if (!lower.endsWith(GOOGLE_CLIENT_ID_SUFFIX) || trimmed.length() <= GOOGLE_CLIENT_ID_SUFFIX.length()) {
             return "";
         }
-        String prefix = trimmed.substring(0, trimmed.length() - GOOGLE_CLIENT_ID_SUFFIX.length()).trim();
+        String prefix = trimmed.substring(0, trimmed.length() - GOOGLE_CLIENT_ID_SUFFIX.length()).trim().toLowerCase(Locale.US);
         if (prefix.isEmpty() || !isSchemeSafeSuffix(prefix)) {
             return "";
         }
@@ -287,18 +365,16 @@ public final class OAuthPkce {
         validateRedirectUri(uri, expectedRedirectUri);
 
         Map<String, String> params = parseQuery(uri.getRawQuery());
+        String state = params.get("state");
+        if (!constantTimeEquals(expectedState, state)) {
+            throw new SecurityException("OAuth CSRF state mismatch");
+        }
         String error = params.get("error");
         if (error != null && !error.isEmpty()) {
-            String desc = params.get("error_description");
-            throw new IllegalStateException("OAuth authorization failed: " + error
-                    + (desc != null && !desc.isEmpty() ? " (" + desc + ")" : ""));
-        }
-        String state = params.get("state");
-        if (expectedState == null || expectedState.isEmpty() || state == null
-                || !MessageDigest.isEqual(
-                        expectedState.getBytes(StandardCharsets.UTF_8),
-                        state.getBytes(StandardCharsets.UTF_8))) {
-            throw new SecurityException("OAuth CSRF state mismatch");
+            String safeErr = sanitizeErrorText(error);
+            String desc = sanitizeErrorText(params.get("error_description"));
+            throw new IllegalStateException("OAuth authorization failed: " + safeErr
+                    + (!desc.isEmpty() ? " (" + desc + ")" : ""));
         }
         String code = params.get("code");
         if (code == null || code.isEmpty()) {
@@ -385,6 +461,56 @@ public final class OAuthPkce {
         } finally {
             http.disconnect();
         }
+    }
+
+    public static void revokeToken(String revokeUrl, String token) throws IOException {
+        if (token == null || token.trim().isEmpty()) {
+            return;
+        }
+        String effectiveUrl = (revokeUrl == null || revokeUrl.trim().isEmpty())
+                ? REVOKE_ENDPOINT : revokeUrl.trim();
+        byte[] bodyBytes = ("token=" + urlEnc(token.trim())).getBytes(StandardCharsets.UTF_8);
+        HttpURLConnection http = (HttpURLConnection) URI.create(effectiveUrl).toURL().openConnection();
+        http.setRequestMethod("POST");
+        http.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        http.setReadTimeout(READ_TIMEOUT_MS);
+        http.setInstanceFollowRedirects(false);
+        http.setDoOutput(true);
+        http.setFixedLengthStreamingMode(bodyBytes.length);
+        http.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+        try {
+            try (OutputStream out = http.getOutputStream()) {
+                out.write(bodyBytes);
+            }
+            http.getResponseCode();
+        } finally {
+            http.disconnect();
+        }
+    }
+
+    private static boolean constantTimeEquals(String expected, String actual) {
+        if (expected == null || expected.isEmpty() || actual == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                actual.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String sanitizeErrorText(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), MAX_ERROR_DESC_CHARS));
+        for (int i = 0; i < raw.length() && sb.length() < MAX_ERROR_DESC_CHARS; i++) {
+            char ch = raw.charAt(i);
+            if (ch >= 0x20 && ch != 0x7F) {
+                sb.append(ch);
+            } else {
+                sb.append(' ');
+            }
+        }
+        return sb.toString().trim();
     }
 
     private static void validateRedirectUri(URI uri, String expectedRedirectUri) {

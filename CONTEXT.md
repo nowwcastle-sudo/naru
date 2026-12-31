@@ -13,8 +13,8 @@ This glossary defines the shared domain concepts used across the Naru Android ap
 - **Chunked Audio Blob (`.m4a.naru`)**: An encrypted audio recording formatted with a fixed magic header and sequential 64KB AES-256-GCM frames authenticated against chunk index and final-chunk markers.
 - **Sensitive-Info Masker**: The on-device redaction pass that replaces detected OTP codes, payment card numbers, resident registration numbers, and bank account numbers with standardized placeholders before storage or transmission.
 - **SAF Audio Collector**: The Storage Access Framework collector that watches a single user-granted folder tree for newly recorded, settled audio files without requiring broad storage access.
-- **Primary Tag**: A coarse classification label assigned to an event (`payment`, `delivery`, `chat`, `promo`, `system`, `ignore`, or a custom label, defaulting to `unclassified`).
-- **Unclassified Group**: A rolling cluster of recent unclassified events grouped by `(package, channel, sender)` and surfaced in the quick-fix tab so the user can assign a tag in one tap.
+- **Primary Tag**: A coarse classification label assigned to an event (`otp`, `payment`, `delivery`, `chat`, `promo`, `system`, `ignore`, or a custom label, defaulting to `unclassified`).
+- **Unclassified Group**: A rolling cluster of recent unclassified events grouped by `(package, channel, sender)` (or `(package, channel, *)` for channel wildcards) and surfaced in the quick-fix tab so the user can assign a tag in one tap.
 - **Tag Override**: An immediate on-device mapping from an unclassified group key to a user-chosen primary tag; assigning `ignore` drops matching future events before they enter the Outbox.
 - **One-Way Self-Improvement Loop**: The workflow in which quick-fix `tag_feedback` events flow from the phone to the archive, where the offline AI reader SDK validates safe rules and updates an encrypted rulebook without pushing rules back to the phone.
 - **Drive Kit (`drive_kit/`)**: The single source of truth for `AGENTS.md` and `naru_read.py`, packaged into APK assets and deployed to the archive root upon first cloud connection.

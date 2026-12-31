@@ -25,7 +25,7 @@ final class QuickFixTab {
     private static final int CHIPS_PER_ROW = 3;
 
     interface Host {
-        void applyTagChoice(OutboxStore.UnclassifiedGroupRow group, String overrideKey, String tag);
+        void applyTagChoice(OutboxStore.UnclassifiedGroupRow group, String overrideKey, String tag, boolean isWildcard);
         void toast(String msg);
     }
 
@@ -161,7 +161,8 @@ final class QuickFixTab {
                 chip.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        host.applyTagChoice(group, resolveScopeKey(group, wildcardScope[0]), tag);
+                        boolean wc = wildcardScope[0];
+                        host.applyTagChoice(group, resolveScopeKey(group, wc), tag, wc);
                     }
                 });
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -225,7 +226,7 @@ final class QuickFixTab {
                             host.toast("태그를 입력하세요.");
                             return;
                         }
-                        host.applyTagChoice(group, scopeKey, tag);
+                        host.applyTagChoice(group, scopeKey, tag, wildcard);
                     }
                 })
                 .setNegativeButton("취소", null)

@@ -198,6 +198,9 @@ public final class EventRulesTest {
         assert "".equals(EventRules.clip("abc", 0));
         assert "abc".equals(EventRules.clip("abc", 10));
         assert "ab".equals(EventRules.clip("abc", 2));
+        // Surrogate pair boundary must not split high/low surrogate
+        String emojiClipped = EventRules.clip("a\uD83D\uDE00b", 2);
+        assert "a".equals(emojiClipped) : "expected 'a' without orphan high surrogate, got " + emojiClipped;
     }
 
     private static void testRetryDelayAndRetryAfter() {
@@ -213,6 +216,8 @@ public final class EventRulesTest {
 
         assert EventRules.retryAfterMs("12") == 12_000L;
         assert EventRules.retryAfterMs("1.5") == 1_500L;
+        assert EventRules.retryAfterMs("999999999999999") == EventRules.RETRY_MAX_MS;
+        assert EventRules.retryDelayMs(429, 0, Long.MAX_VALUE, 300_000L) == EventRules.RETRY_MAX_MS;
         assert EventRules.retryAfterMs("bad-header") == 0L;
         assert EventRules.retryAfterMs("Wed, 30 Dec 2026 18:45:22 GMT", 1798656312000L) == 10_000L;
     }
@@ -240,6 +245,7 @@ public final class EventRulesTest {
         assert !DriveRules.isEligibleAudio("calls/test.m4a", 0L);
 
         assert DriveRules.receivedBytes("bytes=0-262143") == 262144L;
+        assert DriveRules.receivedBytes("bytes=0-99999999999999999999999999") == 0L;
         assert DriveRules.receivedBytes(null) == 0L;
         assert "bytes 262144-524287/524288".equals(DriveRules.contentRange(262144L, 524288L));
         assert DriveRules.eventDelayMs(1000L, 0L, 1) == 45_000L;

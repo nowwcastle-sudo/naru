@@ -9,7 +9,9 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.View;
 import android.widget.AdapterView;
@@ -55,6 +57,41 @@ final class SettingsTab {
     }
 
     private static boolean oauthAdvancedExpanded = false;
+    private static String draftClientId;
+    private static String draftClientSecret;
+    private static String draftWebhookUrl;
+
+    static void clearDrafts() {
+        draftClientId = null;
+        draftClientSecret = null;
+        draftWebhookUrl = null;
+    }
+
+    static void clearDraftSecret() {
+        draftClientSecret = null;
+    }
+
+    private static void watchDraft(EditText et, final int slot) {
+        et.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                String v = s == null ? "" : s.toString();
+                if (slot == 0) {
+                    draftClientId = v;
+                } else if (slot == 1) {
+                    draftClientSecret = v;
+                } else {
+                    draftWebhookUrl = v;
+                }
+            }
+        });
+    }
 
     private SettingsTab() {}
 
@@ -267,14 +304,16 @@ final class SettingsTab {
         cidInput.setSingleLine(true);
         cidInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         cidInput.setHint("xxxx.apps.googleusercontent.com");
-        cidInput.setText(Config.customClientId(c));
+        cidInput.setText(draftClientId != null ? draftClientId : Config.customClientId(c));
+        watchDraft(cidInput, 0);
 
         final EditText secretInput = new EditText(c);
         secretInput.setSingleLine(true);
         secretInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         secretInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         secretInput.setHint("(선택 사항 · 비워두면 PKCE 전용)");
-        secretInput.setText(Config.customClientSecret(c));
+        secretInput.setText(draftClientSecret != null ? draftClientSecret : Config.customClientSecret(c));
+        watchDraft(secretInput, 1);
 
         if (builtInOfficial) {
             LinearLayout advHeader = UiKit.addCollapsibleHeader(
@@ -380,8 +419,8 @@ final class SettingsTab {
                 c,
                 android.R.layout.simple_spinner_item,
                 new String[]{
-                        "로컬 루프백 (http://127.0.0.1:<port>/callback)",
-                        "커스텀 스킴 (io.github.nowwcastle.naru:/oauth2redirect)",
+                        "로컬 루프백 (Desktop OAuth용 · http://127.0.0.1:<port>/callback)",
+                        "커스텀 스킴 (Android OAuth용 · io.github.nowwcastle.naru:/oauth2redirect)",
                         reverseLabel
                 });
         modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
@@ -688,7 +727,8 @@ final class SettingsTab {
         urlInput.setSingleLine(true);
         urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         urlInput.setHint("https://...");
-        urlInput.setText(Config.webhookUrl(c));
+        urlInput.setText(draftWebhookUrl != null ? draftWebhookUrl : Config.webhookUrl(c));
+        watchDraft(urlInput, 2);
         body.addView(urlInput);
 
         LinearLayout urlBtnRow = new LinearLayout(c);
@@ -702,6 +742,7 @@ final class SettingsTab {
             @Override
             public void onClick(View v) {
                 Config.setWebhookUrl(c, urlInput.getText().toString());
+                draftWebhookUrl = null;
                 host.toast("웹훅 URL 저장됨");
                 SinkDispatcher.kickAll(c);
             }
@@ -811,6 +852,7 @@ final class SettingsTab {
                 .setPositiveButton("해제", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
+                        clearDrafts();
                         Config.disconnectDrive(c);
                         BridgeService.refresh(c);
                         host.refreshTab();
@@ -839,6 +881,9 @@ final class SettingsTab {
     private static void showImportKeyDialog(final Context c, final Host host) {
         final EditText input = new EditText(c);
         input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         input.setHint("naru1_...");
         new AlertDialog.Builder(c)
                 .setTitle("NARU_KEY 가져오기")

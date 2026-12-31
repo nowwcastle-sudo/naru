@@ -100,18 +100,28 @@ BANNED_CREDENTIAL_GLOBS = (
 HYGIENE_SECRET_REGEXES = (
     ("oauth_client_secret", re.compile("GOCS" + "PX-[A-Za-z0-9_-]+")),
     ("oauth_refresh_token", re.compile("1//" + "0[A-Za-z0-9_-]{10,}")),
+    ("google_access_token", re.compile("ya2" + r"9\.[A-Za-z0-9._-]{20,}")),
+    ("google_api_key", re.compile("AIz" + "a[0-9A-Za-z_-]{35}")),
     ("private_key_pem", re.compile("-----BEGIN " + "[^\\r\\n]*PRIVATE " + "KEY-----")),
     ("oauth_client_id", re.compile(r"\d{8,}-[A-Za-z0-9_]+\.apps\.google" + r"usercontent\.com")),
+    (
+        "discord_webhook_url",
+        re.compile(r"https://(?:ptb\.|canary\.)?disc" + r"ord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]+"),
+    ),
+    (
+        "slack_webhook_url",
+        re.compile(r"https://hooks\.sla" + r"ck\.com/services/[A-Z0-9]+/[A-Z0-9]+/[A-Za-z0-9]+"),
+    ),
 )
 HYGIENE_NARU_KEY_RE = re.compile("naru1_" + "[A-Za-z0-9_-]{43}")
 HYGIENE_LOCAL_PATTERNS = (
-    ("win_user_path", re.compile(r"(?i)[A-Z]:\\" + "Users" + r"\\")),
+    ("win_user_path", re.compile(r"(?i)[A-Z]:[\\/]" + "Users" + r"[\\/]")),
     ("mac_user_path", re.compile("/User" + "s/")),
     ("linux_home_path", re.compile("/hom" + "e/")),
-    ("legacy_v1_path", re.compile(r"(?i)D:\\" + "work" + r"\\" + "ops-auto")),
-    ("local_repo_path", re.compile(r"(?i)D:\\" + "naru\\b")),
-    ("local_py_path", re.compile(r"(?i)C:\\" + "Python3\\d+")),
-    ("local_tools_path", re.compile(r"(?i)D:\\" + "tools\\b")),
+    ("legacy_v1_path", re.compile(r"(?i)D:[\\/]" + "work" + r"[\\/]" + "ops-auto")),
+    ("local_repo_path", re.compile(r"(?i)D:[\\/]" + "naru\\b")),
+    ("local_py_path", re.compile(r"(?i)C:[\\/]" + r"Python3\d+")),
+    ("local_tools_path", re.compile(r"(?i)D:[\\/]" + "tools\\b")),
     ("internal_host", re.compile("(?i)desktop-" + "9dvgg25")),
     ("legacy_archive_dir", re.compile("00_Naru" + "_Archive")),
     ("private_workspace_name", re.compile("DC_Work" + "space")),
@@ -130,9 +140,11 @@ HYGIENE_LOCAL_PATTERNS = (
 
 
 class GateRecorder:
-    def __init__(self) -> None:
+    def __init__(self, allow_no_jdk: bool = False) -> None:
         self.passed = 0
         self.failed = 0
+        self.allow_no_jdk = allow_no_jdk
+        self.interop_dir: Path | None = None
 
     def check(self, unit: str, name: str, ok: bool, detail: str = "") -> bool:
         tag = "[PASS]" if ok else "[FAIL]"
@@ -226,6 +238,31 @@ def _scan_repo_hygiene() -> list[str]:
         for label, regex in HYGIENE_LOCAL_PATTERNS:
             if regex.search(text):
                 violations.append(f"{rel_posix}: matched {label}")
+    git_proc = subprocess.run(
+        ["git", "ls-files"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if git_proc.returncode != 0:
+        violations.append(f"git ls-files failed (rc={git_proc.returncode})")
+    else:
+        for rel_str in git_proc.stdout.splitlines():
+            rel_str = rel_str.strip()
+            if not rel_str:
+                continue
+            rel = Path(rel_str)
+            if any(part in HYGIENE_EXCLUDED_DIRS for part in rel.parts):
+                violations.append(f"{rel_str}: git-tracked file in excluded dir")
+            elif rel.as_posix() in HYGIENE_EXCLUDED_FILES:
+                violations.append(f"{rel_str}: git-tracked excluded file")
+            else:
+                for pat in BANNED_CREDENTIAL_GLOBS:
+                    if rel.match(pat) or rel.name == pat:
+                        violations.append(f"{rel_str}: git-tracked banned pattern {pat}")
+                        break
     return violations
 
 
@@ -342,6 +379,8 @@ def _parse_binary_manifest(axml: bytes) -> dict[str, Any]:
         "min_sdk": None,
         "target_sdk": None,
         "debuggable": False,
+        "allow_backup": None,
+        "uses_cleartext": None,
         "permissions": set(),
     }
 
@@ -392,6 +431,10 @@ def _parse_binary_manifest(axml: bytes) -> dict[str, Any]:
             elif elem_name == "application":
                 if bool(attrs.get("debuggable", False)):
                     info["debuggable"] = True
+                if "allowBackup" in attrs:
+                    info["allow_backup"] = bool(attrs["allowBackup"])
+                if "usesCleartextTraffic" in attrs:
+                    info["uses_cleartext"] = bool(attrs["usesCleartextTraffic"])
             elif elem_name == "uses-permission":
                 perm = str(attrs.get("name", ""))
                 if perm:
@@ -495,7 +538,7 @@ def check_u1(rec: GateRecorder) -> None:
     )
 
     proc = subprocess.run(
-        [sys.executable, "-m", "unittest", "tests/test_repo_hygiene.py"],
+        [sys.executable, "-m", "unittest", "tests.test_repo_hygiene"],
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
@@ -504,7 +547,7 @@ def check_u1(rec: GateRecorder) -> None:
     )
     rec.check(
         "U1",
-        "tests/test_repo_hygiene.py passes",
+        "tests.test_repo_hygiene passes",
         proc.returncode == 0,
         f"rc={proc.returncode}" + (f" {proc.stderr.strip()[:160]}" if proc.returncode != 0 else ""),
     )
@@ -608,7 +651,10 @@ def check_u2(rec: GateRecorder) -> None:
 
     jdk = _find_jdk()
     if jdk is None:
-        rec.check("U2", "Pure-Java unit tests (javac/java)", True, "skipped on host without local JDK")
+        if rec.allow_no_jdk:
+            rec.check("U2", "Pure-Java unit tests (javac/java)", True, "skipped (--allow-no-jdk)")
+        else:
+            rec.check("U2", "Pure-Java unit tests (javac/java)", False, "JDK not found (pass --allow-no-jdk to skip)")
     else:
         javac, java = jdk
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -621,24 +667,30 @@ def check_u2(rec: GateRecorder) -> None:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if cproc.returncode != 0:
-                rec.check("U2", "Pure-Java unit test compilation", False, cproc.stderr.strip()[:200])
+                rec.check("U2", "Pure-Java unit test compilation", False, (cproc.stderr or cproc.stdout or "").strip()[:400])
                 return
             for cls_name in PURE_JAVA_TEST_MAIN_CLASSES:
+                cmd = [java, "-ea"]
+                if cls_name == "CryptoTest" and rec.interop_dir is not None:
+                    cmd.append(f"-Dnaru.interop.dir={rec.interop_dir}")
+                cmd.extend(["-cp", str(cls_dir), f"io.github.nowwcastle.naru.{cls_name}"])
                 rproc = subprocess.run(
-                    [java, "-ea", "-cp", str(cls_dir), f"io.github.nowwcastle.naru.{cls_name}"],
+                    cmd,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
+                    errors="replace",
                     check=False,
                 )
                 rec.check(
                     "U2",
                     f"Java test {cls_name}",
                     rproc.returncode == 0,
-                    rproc.stdout.strip() if rproc.returncode == 0 else rproc.stderr.strip()[:200],
+                    (rproc.stdout or "").strip() if rproc.returncode == 0 else (rproc.stderr or rproc.stdout or "").strip()[:400],
                 )
 
 
@@ -785,7 +837,8 @@ def check_u4(rec: GateRecorder) -> None:
     gd_src = _strip_java_comments(_read_text(SRC_PKG_DIR / "GoogleDriveSink.java"))
     dr_src = _strip_java_comments(_read_text(SRC_PKG_DIR / "DriveRules.java"))
     enq_idx = gd_src.find("enqueueAudioMetaEvent(")
-    enq_slice = gd_src[enq_idx : enq_idx + 1200] if enq_idx >= 0 else ""
+    enq_end = gd_src.find("uploadNextAudio(", enq_idx) if enq_idx >= 0 else -1
+    enq_slice = gd_src[enq_idx : (enq_end if enq_end > enq_idx else enq_idx + 2000)] if enq_idx >= 0 else ""
     audio_meta_wake = "SinkDispatcher.onEventQueued" in enq_slice
     conflict_idx = gd_src.find("ce.isConflict()")
     conflict_slice = gd_src[conflict_idx : conflict_idx + 800] if conflict_idx >= 0 else ""
@@ -795,7 +848,9 @@ def check_u4(rec: GateRecorder) -> None:
         and "mergeJsonlById" in conflict_slice
         and 'idNeedle' not in gd_src
     )
-    audio_404_ok = ("404" in gd_src or "isNotFound()" in gd_src[gd_src.find("uploadNextAudio") :])
+    ua_idx = gd_src.find("uploadNextAudio")
+    ua_src = gd_src[ua_idx:] if ua_idx >= 0 else ""
+    audio_404_ok = ("404" in ua_src or "isNotFound()" in ua_src) and ("row.sessionUri = null" in ua_src)
     sc_idx = gd_src.find("sourceChanged")
     sc_slice = gd_src[sc_idx : sc_idx + 900] if sc_idx >= 0 else ""
     source_changed_stable_ok = "STABLE_AGE_MS" in sc_slice
@@ -803,7 +858,7 @@ def check_u4(rec: GateRecorder) -> None:
         "U4",
         "GoogleDriveSink 409 download+merge, O(M+N) IDs, audio_meta wakeup, STABLE_AGE & 404 clear",
         audio_meta_wake and merge_409_ok and audio_404_ok and source_changed_stable_ok,
-        f"meta_wake={audio_meta_wake}, merge409={merge_409_ok}, stable={source_changed_stable_ok}",
+        f"meta_wake={audio_meta_wake}, merge409={merge_409_ok}, audio404={audio_404_ok}, stable={source_changed_stable_ok}",
     )
 
     ob_src = _strip_java_comments(_read_text(SRC_PKG_DIR / "OutboxStore.java"))
@@ -891,24 +946,44 @@ def check_u5(rec: GateRecorder) -> None:
         f"lines={reader_lines}, missing={missing_syms}",
     )
 
-    agents_sha = _sha256_bytes(DRIVE_KIT_AGENTS.read_bytes()) if DRIVE_KIT_AGENTS.is_file() else ""
-    reader_sha = _sha256_bytes(DRIVE_KIT_READER.read_bytes()) if DRIVE_KIT_READER.is_file() else ""
+    agents_bytes = DRIVE_KIT_AGENTS.read_bytes() if DRIVE_KIT_AGENTS.is_file() else b""
+    reader_bytes = DRIVE_KIT_READER.read_bytes() if DRIVE_KIT_READER.is_file() else b""
+    agents_sha = _sha256_bytes(agents_bytes)
+    reader_sha = _sha256_bytes(reader_bytes)
     sdk_tools = _find_sdk_tools()
+
+    src_inputs: list[Path] = [REPO_ROOT / "build.bat", DRIVE_KIT_AGENTS, DRIVE_KIT_READER]
+    for sub in ("src", "manifest", "res"):
+        sub_dir = REPO_ROOT / sub
+        if sub_dir.is_dir():
+            src_inputs.extend(p for p in sub_dir.rglob("*") if p.is_file())
+    max_source_mtime = max((p.stat().st_mtime for p in src_inputs if p.is_file()), default=0.0)
 
     for label, apk_path, expect_sms in (("core", CORE_APK, False), ("full", FULL_APK, True)):
         if not rec.check("U5", f"{apk_path.name} exists", apk_path.is_file(), str(apk_path.name)):
             continue
+        apk_mtime = apk_path.stat().st_mtime
+        rec.check(
+            "U5",
+            f"{apk_path.name} is fresh (mtime >= max source mtime)",
+            apk_mtime >= max_source_mtime,
+            f"delta={apk_mtime - max_source_mtime:.1f}s",
+        )
         with zipfile.ZipFile(apk_path, "r") as zf:
             names = set(zf.namelist())
             has_agents = "assets/AGENTS.md" in names
             has_reader = "assets/tools/naru_read.py" in names
+            apk_agents = zf.read("assets/AGENTS.md") if has_agents else b""
+            apk_reader = zf.read("assets/tools/naru_read.py") if has_reader else b""
             parity_ok = (
                 has_agents
                 and has_reader
-                and _sha256_bytes(zf.read("assets/AGENTS.md")) == agents_sha
-                and _sha256_bytes(zf.read("assets/tools/naru_read.py")) == reader_sha
+                and _sha256_bytes(apk_agents) == agents_sha
+                and _sha256_bytes(apk_reader) == reader_sha
             )
             rec.check("U5", f"{apk_path.name} assets SHA-256 parity with drive_kit/", parity_ok, "ok" if parity_ok else "mismatch")
+            no_crlf = has_agents and has_reader and (b"\r\n" not in apk_agents) and (b"\r\n" not in apk_reader)
+            rec.check("U5", f"{apk_path.name} assets use LF line endings (no CRLF)", no_crlf, "ok" if no_crlf else "found CRLF")
 
             try:
                 raw_cd_names = _raw_zip_central_filenames(apk_path)
@@ -932,6 +1007,8 @@ def check_u5(rec: GateRecorder) -> None:
                 and parsed["min_sdk"] >= 29
                 and parsed["target_sdk"] == 36
                 and not parsed["debuggable"]
+                and parsed["allow_backup"] is False
+                and parsed["uses_cleartext"] is False
                 and "android.permission.MANAGE_EXTERNAL_STORAGE" not in perms
                 and (("android.permission.RECEIVE_SMS" in perms) == expect_sms)
             )
@@ -939,7 +1016,11 @@ def check_u5(rec: GateRecorder) -> None:
                 "U5",
                 f"{apk_path.name} binary AXML check",
                 mf_ok,
-                f"pkg={parsed['package']}, min={parsed['min_sdk']}, target={parsed['target_sdk']}, dbg={parsed['debuggable']}, sms={'android.permission.RECEIVE_SMS' in perms}",
+                (
+                    f"pkg={parsed['package']}, min={parsed['min_sdk']}, target={parsed['target_sdk']}, "
+                    f"dbg={parsed['debuggable']}, allowBackup={parsed['allow_backup']}, "
+                    f"cleartext={parsed['uses_cleartext']}, sms={'android.permission.RECEIVE_SMS' in perms}"
+                ),
             )
 
         if "aapt2" in sdk_tools:
@@ -967,18 +1048,55 @@ def check_u5(rec: GateRecorder) -> None:
             )
             rec.check("U5", f"{apk_path.name} apksigner verify", sproc.returncode == 0, f"rc={sproc.returncode}")
 
-    loader = unittest.TestLoader()
-    suite = loader.discover(str(REPO_ROOT / "tests"), pattern="test_*.py")
-    with open(os.devnull, "w", encoding="utf-8") as sink:
-        runner = unittest.TextTestRunner(stream=sink, verbosity=0)
-        res = runner.run(suite)
-    fixture_set = bool(os.environ.get("NARU_JAVA_FIXTURE_DIR", "").strip())
-    py_ok = res.wasSuccessful() and (not fixture_set or len(res.skipped) == 0)
+    fixture_env = os.environ.get("NARU_JAVA_FIXTURE_DIR", "").strip()
+    if not fixture_env and rec.interop_dir is not None and any(rec.interop_dir.iterdir()):
+        fixture_env = str(rec.interop_dir)
+    if not fixture_env:
+        jdk = _find_jdk()
+        if jdk is not None and rec.interop_dir is not None:
+            javac, java = jdk
+            with tempfile.TemporaryDirectory() as cls_tmp:
+                srcs = [str(SRC_PKG_DIR / f) for f in PURE_JAVA_CORE_FILES] + [
+                    str(TEST_PKG_DIR / "CryptoTest.java")
+                ]
+                cproc = subprocess.run(
+                    [javac, "-encoding", "UTF-8", "-source", "8", "-target", "8", "-d", cls_tmp, *srcs],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                if cproc.returncode == 0:
+                    rproc = subprocess.run(
+                        [java, "-ea", f"-Dnaru.interop.dir={rec.interop_dir}", "-cp", cls_tmp, "io.github.nowwcastle.naru.CryptoTest"],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        check=False,
+                    )
+                    if rproc.returncode == 0:
+                        fixture_env = str(rec.interop_dir)
+
+    old_fixture = os.environ.get("NARU_JAVA_FIXTURE_DIR")
+    try:
+        if fixture_env:
+            os.environ["NARU_JAVA_FIXTURE_DIR"] = fixture_env
+        loader = unittest.TestLoader()
+        suite = loader.discover(str(REPO_ROOT / "tests"), pattern="test_*.py")
+        with open(os.devnull, "w", encoding="utf-8") as sink:
+            runner = unittest.TextTestRunner(stream=sink, verbosity=0)
+            res = runner.run(suite)
+    finally:
+        if old_fixture is None:
+            os.environ.pop("NARU_JAVA_FIXTURE_DIR", None)
+        else:
+            os.environ["NARU_JAVA_FIXTURE_DIR"] = old_fixture
+    py_ok = res.wasSuccessful() and (not fixture_env or len(res.skipped) == 0)
     rec.check(
         "U5",
         "Python unittest suite",
         py_ok,
-        f"run={res.testsRun}, fail={len(res.failures)}, err={len(res.errors)}, skipped={len(res.skipped)}",
+        f"run={res.testsRun}, fail={len(res.failures)}, err={len(res.errors)}, skipped={len(res.skipped)}, fixtures={bool(fixture_env)}",
     )
 
     hygiene_hits = _scan_repo_hygiene()
@@ -1075,24 +1193,31 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip U6 runtime smoke report checks (host pre-U6 verification)",
     )
+    parser.add_argument(
+        "--allow-no-jdk",
+        action="store_true",
+        help="Allow skipping pure-Java unit tests when no local JDK is installed",
+    )
     args = parser.parse_args(argv)
 
     units = ALL_UNITS if args.unit == "all" else (args.unit,)
-    rec = GateRecorder()
+    rec = GateRecorder(allow_no_jdk=args.allow_no_jdk)
 
-    for unit in units:
-        if unit == "U1":
-            check_u1(rec)
-        elif unit == "U2":
-            check_u2(rec)
-        elif unit == "U3":
-            check_u3(rec)
-        elif unit == "U4":
-            check_u4(rec)
-        elif unit == "U5":
-            check_u5(rec)
-        elif unit == "U6":
-            check_u6(rec, args.no_smoke)
+    with tempfile.TemporaryDirectory(prefix="naru_interop_") as interop_tmp:
+        rec.interop_dir = Path(interop_tmp)
+        for unit in units:
+            if unit == "U1":
+                check_u1(rec)
+            elif unit == "U2":
+                check_u2(rec)
+            elif unit == "U3":
+                check_u3(rec)
+            elif unit == "U4":
+                check_u4(rec)
+            elif unit == "U5":
+                check_u5(rec)
+            elif unit == "U6":
+                check_u6(rec, args.no_smoke)
 
     print(f"Summary: {rec.passed} passed, {rec.failed} failed")
     return 0 if rec.failed == 0 else 1

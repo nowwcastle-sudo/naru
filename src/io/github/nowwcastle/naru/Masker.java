@@ -27,29 +27,46 @@ public final class Masker {
             "(?<!\\d)(\\d{4}[-\\s]\\d{6}[-\\s]\\d{5})(?!\\d)"
     );
     private static final Pattern CARD_CONTIGUOUS = Pattern.compile(
-            "(?<!\\d)(\\d{15,16})(?!\\d)"
+            "(?<!\\d)(\\d{13,19})(?!\\d)"
     );
 
+    private static final String OTP_KEYWORDS =
+            "(?:인증\\s*번호|인증\\s*코드|본인\\s*인증|보안\\s*코드|확인\\s*코드|일회용\\s*비밀번호"
+                    + "|one-?time\\s+(?:password|code|pin)|2fa(?:\\s*code)?|mfa(?:\\s*code)?"
+                    + "|otp|verification\\s*code|passcode|security\\s*code|pin\\s*code|auth\\s*code"
+                    + "|login\\s*code|sign-?in\\s*code)";
+
+    private static final String OTP_CODE_TOKEN =
+            "(\\d{4}[-\\s]\\d{4}|\\d{3}[-\\s]\\d{3}|\\d{2}\\s\\d{2}\\s\\d{2}|\\d{4,8})";
+    private static final String OTP_EXPIRY_HINT =
+            "(?:\\([^)\\r\\n]{0,24}\\)|(?:유효\\s*시간\\s*)?\\d+\\s*(?:분|초)(?:\\s*(?:안에|이내|내))?|(?:expires?\\s+in\\s+)?\\d+\\s*(?:min(?:utes?)?|sec(?:onds?)?|m|s)(?:\\s+left)?)";
+    private static final Pattern OTP_KW_DETECT = Pattern.compile("(?i)" + OTP_KEYWORDS);
+    private static final Pattern OTP_PREFIXED_CODE = Pattern.compile("(?i)(?<!\\w)(G-\\d{4,8})(?!\\d)");
     private static final Pattern OTP_AFTER_KEYWORD = Pattern.compile(
-            "(?i)((?:인증\\s*번호|인증\\s*코드|보안\\s*코드|확인\\s*코드|일회용\\s*비밀번호"
-                    + "|otp|verification\\s*code|passcode|security\\s*code|pin\\s*code|auth\\s*code)"
-                    + "[^0-9\\r\\n]{0,20}?)(?<!\\d)(?<!\\d-)(\\d{4,8})(?!-?\\d)"
+            "(?i)(" + OTP_KEYWORDS
+                    + "(?:[^\\r\\n0-9]{0,24}" + OTP_EXPIRY_HINT + ")?"
+                    + "[^\\r\\n0-9]{0,36}(?:\\r?\\n[^\\r\\n0-9]{0,16})?)"
+                    + "(?<!\\d)(?<!\\d-)" + OTP_CODE_TOKEN + "(?!-?\\d)"
     );
     private static final Pattern OTP_BEFORE_KEYWORD = Pattern.compile(
-            "(?i)(?<!\\d)(?<!\\d-)(\\d{4,8})(?!-?\\d)(?=[\\s\\]\\)\"']{0,10}(?:은|는|이|가)?[\\s\\]\\)\"':-]{0,8}"
-                    + "(?:인증\\s*번호|인증\\s*코드|보안\\s*코드|확인\\s*코드|otp|verification\\s*code"
-                    + "|passcode|security\\s*code|pin\\s*code|is\\s+your\\s+(?:otp|code|verification|passcode)))"
+            "(?i)(?<!\\d)(?<!\\d-)" + OTP_CODE_TOKEN + "(?!-?\\d)(?=[\\s\\]\\)\"']{0,10}(?:은|는|이|가)?[\\s\\]\\)\"':-]{0,12}"
+                    + "(?:is\\s+your\\s+(?:google\\s+|one-?time\\s+)?(?:otp|code|verification|passcode|security)|"
+                    + OTP_KEYWORDS + "))"
+    );
+    private static final Pattern OTP_STANDALONE_CODE = Pattern.compile(
+            "(?<![\\d:-])(?<!\\d-)" + OTP_CODE_TOKEN + "(?!-?\\d|:\\d)"
     );
 
     private static final String BANK_KW =
             "(?:계좌\\s*번호|계좌|입금|출금|송금|이체|농협|국민|신한|우리|하나|기업|카카오뱅크|토스|케이뱅크"
                     + "|새마을|우체국|수협|부산|대구|광주|전북|경남|제주|sc제일|씨티|account|acct)";
 
-    private static final Pattern ACCOUNT_AFTER_KEYWORD = Pattern.compile(
-            "(?i)(" + BANK_KW + "[^0-9\\r\\n]{0,20}?)([0-9][0-9-]{7,20}[0-9])(?!\\d)"
+    private static final Pattern BANK_KW_PATTERN = Pattern.compile("(?i)" + BANK_KW);
+    private static final Pattern ACCOUNT_TOKEN_PATTERN = Pattern.compile(
+            "(?<!\\d)([0-9][0-9-]{7,20}[0-9]|[0-9]{2,6}\\s[0-9]{2,6}\\s[0-9]{4,7}(?:\\s[0-9]{1,3})?)(?!\\d)"
     );
     private static final Pattern ACCOUNT_BEFORE_KEYWORD = Pattern.compile(
-            "(?i)(?<!\\d)([0-9][0-9-]{7,20}[0-9])([^0-9\\r\\n]{0,16}?" + BANK_KW + ")"
+            "(?i)(?<!\\d)([0-9][0-9-]{7,20}[0-9]|[0-9]{2,6}\\s[0-9]{2,6}\\s[0-9]{4,7}(?:\\s[0-9]{1,3})?)([^\\r\\n]{0,20}?" + BANK_KW + ")"
     );
     private static final Pattern ACCOUNT_HYPHENATED = Pattern.compile(
             "(?<!\\d)(\\d{2,6}-\\d{2,6}-\\d{4,7}(?:-\\d{1,3})?)(?!\\d)"
@@ -90,6 +107,21 @@ public final class Masker {
         return mask(text).maskedText;
     }
 
+    public static String maskBodyWithContext(String tag, String title, String body) {
+        if (body == null || body.isEmpty()) {
+            return body == null ? "" : body;
+        }
+        String masked = mask(body).maskedText;
+        boolean otpCtx = "otp".equals(tag)
+                || (title != null && !title.isEmpty() && OTP_KW_DETECT.matcher(title).find())
+                || OTP_KW_DETECT.matcher(body).find();
+        if (!otpCtx) {
+            return masked;
+        }
+        masked = OTP_PREFIXED_CODE.matcher(masked).replaceAll(TOKEN_OTP);
+        return OTP_STANDALONE_CODE.matcher(masked).replaceAll(TOKEN_OTP);
+    }
+
     public static MaskResult mask(String text) {
         if (text == null || text.isEmpty()) {
             return new MaskResult(text == null ? "" : text, false);
@@ -98,6 +130,7 @@ public final class Masker {
         cur = CARD_SEP_16.matcher(cur).replaceAll(TOKEN_CARD);
         cur = CARD_SEP_AMEX.matcher(cur).replaceAll(TOKEN_CARD);
         cur = replaceContiguousCards(cur);
+        cur = OTP_PREFIXED_CODE.matcher(cur).replaceAll(TOKEN_OTP);
         cur = replaceOtpAfterKeyword(cur);
         cur = replaceAccountAfterKeyword(cur);
         cur = replaceAccountBeforeKeyword(cur);
@@ -140,20 +173,38 @@ public final class Masker {
     }
 
     private static String replaceAccountAfterKeyword(String input) {
-        Matcher m = ACCOUNT_AFTER_KEYWORD.matcher(input);
-        StringBuffer sb = new StringBuffer();
-        boolean found = false;
-        while (m.find()) {
-            found = true;
-            String prefix = m.group(1);
-            String candidate = m.group(2);
-            String repl = isAccountCandidate(candidate, true) ? TOKEN_ACCOUNT : candidate;
-            m.appendReplacement(sb, Matcher.quoteReplacement(prefix + repl));
-        }
-        if (!found) {
+        Matcher kw = BANK_KW_PATTERN.matcher(input);
+        if (!kw.find()) {
             return input;
         }
-        m.appendTail(sb);
+        StringBuilder sb = new StringBuilder(input.length());
+        int cursor = 0;
+        do {
+            int nl1 = input.indexOf('\n', kw.end());
+            int lineEnd = nl1 < 0 ? input.length() : input.indexOf('\n', nl1 + 1);
+            if (lineEnd < 0) {
+                lineEnd = input.length();
+            }
+            int winEnd = Math.min(lineEnd, kw.end() + 56);
+            Matcher num = ACCOUNT_TOKEN_PATTERN.matcher(input);
+            num.region(kw.end(), winEnd);
+            while (num.find()) {
+                int s = num.start(1);
+                int e = num.end(1);
+                if (s < cursor) {
+                    continue;
+                }
+                String candidate = num.group(1);
+                if (isAccountCandidate(candidate, true)) {
+                    sb.append(input, cursor, s).append(TOKEN_ACCOUNT);
+                    cursor = e;
+                }
+            }
+        } while (kw.find());
+        if (cursor == 0) {
+            return input;
+        }
+        sb.append(input, cursor, input.length());
         return sb.toString();
     }
 
@@ -201,19 +252,19 @@ public final class Masker {
             return false;
         }
         int digitCount = 0;
-        int dashCount = 0;
+        int sepCount = 0;
         for (int i = 0; i < token.length(); i++) {
             char c = token.charAt(i);
             if (c >= '0' && c <= '9') {
                 digitCount++;
-            } else if (c == '-') {
-                dashCount++;
+            } else if (c == '-' || c == ' ') {
+                sepCount++;
             }
         }
         if (hasBankContext) {
             return digitCount >= 8;
         }
-        return (dashCount >= 3 && digitCount >= 9) || (dashCount >= 2 && digitCount >= 10);
+        return (sepCount >= 3 && digitCount >= 9) || (sepCount >= 2 && digitCount >= 10);
     }
 
     static boolean passesLuhn(String digits) {

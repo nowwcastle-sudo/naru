@@ -73,6 +73,43 @@ public final class MaskerTest {
 
         Masker.MaskResult en2 = Masker.mask("554321 is your OTP");
         assert en2.changed() && en2.maskedText().equals("[OTP] is your OTP") : en2.maskedText();
+
+        // Extended OTP formats (S01 regression)
+        Masker.MaskResult paren = Masker.mask("인증번호(유효시간 3분): 482910");
+        assert !paren.maskedText().contains("482910") && paren.maskedText().contains("[OTP]") : paren.maskedText();
+
+        Masker.MaskResult newline = Masker.mask("인증번호 안내\n482910");
+        assert !newline.maskedText().contains("482910") && newline.maskedText().contains("[OTP]") : newline.maskedText();
+
+        Masker.MaskResult gPrefix = Masker.mask("G-482910 is your Google verification code");
+        assert !gPrefix.maskedText().contains("482910") && gPrefix.maskedText().contains("[OTP]") : gPrefix.maskedText();
+
+        Masker.MaskResult split = Masker.mask("Your one-time password is 123-456");
+        assert !split.maskedText().contains("123-456") && split.maskedText().contains("[OTP]") : split.maskedText();
+
+        String splitCtx = Masker.maskBodyWithContext("otp", "본인인증", "입력 코드: 998877");
+        assert !splitCtx.contains("998877") && splitCtx.contains("[OTP]") : splitCtx;
+
+        Masker.MaskResult twoFa = Masker.mask("2FA code: 654 321");
+        assert !twoFa.maskedText().contains("654 321") && twoFa.maskedText().contains("[OTP]") : twoFa.maskedText();
+
+        Masker.MaskResult expEn = Masker.mask("Your login code expires in 10 minutes: 482913");
+        assert !expEn.maskedText().contains("482913") && expEn.maskedText().contains("[OTP]") : expEn.maskedText();
+
+        Masker.MaskResult expKr = Masker.mask("인증 번호 유효시간 3분: 482913");
+        assert !expKr.maskedText().contains("482913") && expKr.maskedText().contains("[OTP]") : expKr.maskedText();
+
+        String bodyOnlyCtx = Masker.maskBodyWithContext("unclassified", "알림", "Your auth code expires in 5 min\n778899");
+        assert !bodyOnlyCtx.contains("778899") && bodyOnlyCtx.contains("[OTP]") : bodyOnlyCtx;
+
+        Masker.MaskResult expKrIn = Masker.mask("인증번호 3분 안에 123456 입력");
+        assert !expKrIn.maskedText().contains("123456") && expKrIn.maskedText().contains("[OTP]") : expKrIn.maskedText();
+
+        Masker.MaskResult expEnLeft = Masker.mask("OTP 3 min left: 654321");
+        assert !expEnLeft.maskedText().contains("654321") && expEnLeft.maskedText().contains("[OTP]") : expEnLeft.maskedText();
+
+        Masker.MaskResult split44 = Masker.mask("인증코드 1234 5678 입력");
+        assert !split44.maskedText().contains("1234") && !split44.maskedText().contains("5678") && split44.maskedText().contains("[OTP]") : split44.maskedText();
     }
 
     private static void testBankAccountMasking() {
@@ -85,6 +122,27 @@ public final class MaskerTest {
 
         Masker.MaskResult ctx3 = Masker.mask("Transfer to account 123456789012");
         assert ctx3.changed() && ctx3.maskedText().equals("Transfer to account [ACCOUNT]") : ctx3.maskedText();
+
+        Masker.MaskResult afterDate = Masker.mask("신한은행 입금 2026-01-01 110123456789");
+        assert !afterDate.maskedText().contains("110123456789") && afterDate.maskedText().contains("[ACCOUNT]") : afterDate.maskedText();
+
+        Masker.MaskResult afterAmt = Masker.mask("국민은행 입금 50,000원 12345601123456");
+        assert !afterAmt.maskedText().contains("12345601123456") && afterAmt.maskedText().contains("[ACCOUNT]") : afterAmt.maskedText();
+
+        Masker.MaskResult spacedAcct = Masker.mask("계좌 110 123 456789 송금");
+        assert !spacedAcct.maskedText().contains("456789") && spacedAcct.maskedText().contains("[ACCOUNT]") : spacedAcct.maskedText();
+
+        Masker.MaskResult multiLine1 = Masker.mask("신한\n110123456789");
+        assert !multiLine1.maskedText().contains("110123456789") && multiLine1.maskedText().contains("[ACCOUNT]") : multiLine1.maskedText();
+
+        Masker.MaskResult multiLine2 = Masker.mask("국민은행 입금계좌\n35101234567890");
+        assert !multiLine2.maskedText().contains("35101234567890") && multiLine2.maskedText().contains("[ACCOUNT]") : multiLine2.maskedText();
+
+        Masker.MaskResult twoAccts1 = Masker.mask("계좌 110123456789 및 100212345678");
+        assert !twoAccts1.maskedText().contains("110123456789") && !twoAccts1.maskedText().contains("100212345678") : twoAccts1.maskedText();
+
+        Masker.MaskResult twoAccts2 = Masker.mask("송금 110 123 456789 -> 1002 123 456789");
+        assert !twoAccts2.maskedText().contains("456789") : twoAccts2.maskedText();
 
         // 3-segment hyphenated without bank keyword
         Masker.MaskResult seg3 = Masker.mask("Send to 356-1234-5678-90 please");

@@ -50,7 +50,11 @@ public final class BridgeService extends Service {
                 REFRESH_EXEC.execute(new Runnable() {
                     @Override
                     public void run() {
-                        postStatusNotification(app);
+                        try {
+                            postStatusNotification(app);
+                        } catch (Exception ignored) {
+                            // Best-effort status notification refresh.
+                        }
                     }
                 });
             } catch (RejectedExecutionException ignored) {
@@ -81,14 +85,32 @@ public final class BridgeService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         ensureChannel(this);
-        Notification notice = buildNotification(this);
+        Notification notice = buildLightweightNotification(this);
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTICE_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         } else {
             startForeground(NOTICE_ID, notice);
         }
         running = true;
+        refresh(this);
         return START_STICKY;
+    }
+
+    private static Notification buildLightweightNotification(Context c) {
+        PendingIntent pi = PendingIntent.getActivity(
+                c,
+                0,
+                new Intent(c, MainActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        String title = c.getString(R.string.app_name) + (Config.enabled(c) ? " 실행 중" : " 일시정지");
+        return new Notification.Builder(c, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+                .setContentTitle(title)
+                .setContentText("상태 확인 중...")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(pi)
+                .build();
     }
 
     @Override

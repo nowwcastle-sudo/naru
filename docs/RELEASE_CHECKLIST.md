@@ -47,7 +47,7 @@ Google Cloud allows multiple Android OAuth 2.0 Client IDs inside the **same** GC
      - Package name: `io.github.nowwcastle.naru`
      - SHA-1: Google Play App Signing `SHA-1`
      - Advanced settings: **Enable custom URI scheme** ON
-   - Rebuild the Play-distributed `naru-core.apk` if using a distinct Client ID, or register the Play SHA-1 on a second Android client ID matched to the Play build before releasing to production.
+   - **Important**: Because Google Play App Signing uses a different SHA-1 certificate than your upload keystore, rebuild the Play-distributed `naru-core.apk` with the **Play App Signing** Android OAuth Client ID (matching that SHA-1) before releasing to production.
 
 ## 5. GitHub Pages & Release Verification
 - [ ] `https://nowwcastle-sudo.github.io/naru/` returns HTTP `200`.

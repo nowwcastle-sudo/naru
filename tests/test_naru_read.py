@@ -485,6 +485,76 @@ class NaruReadCliTests(unittest.TestCase):
                     compiled = naru_read.validate_regex(safe_pat)
                     self.assertIsNotNone(compiled.search("Flash SALE today"))
 
+    def test_security_and_edge_case_regressions(self) -> None:
+        key_str, k_enc, k_mac = _make_key()
+        # 1. Mixed plaintext/encrypted & boolean v rejected
+        with self.assertRaises(naru_read.NaruCryptoError):
+            naru_read.classify_line({"v": 1, "encrypted": False, "ct": "abc", "nonce": "def"})
+        with self.assertRaises(naru_read.NaruCryptoError):
+            naru_read.classify_line({"v": True, "ct": "abc", "nonce": "def"})
+        with self.assertRaises(naru_read.NaruCryptoError):
+            naru_read.classify_line({"ts_ms": 123, "body": "missing encrypted:false"})
+
+        # 2. Disallowed regex flags, {0}/{,N}, cubic overlaps, optional/bounded_1 unbounded groups
+        for bad_pat in (
+            "(?x)a b", "(?L)a", "(?-i:a)", "a{0}", "a{1,99}", "(?i:a|A)+", r"\1", r"\xZZ",
+            "(a{,5})+$", "(a{,32})+$", "(.*){,2}$", "a{,0}",
+            "(a+)?(a+)?(a+)?(a+)?$", "(?:.*)?(?:.*)?$", "(?:.*){1}(?:.*){1}$",
+            r"[\s\S]+a[\s\S]+Z", r"a+a{1}a+Z", r"\w+a\w+Z", r"[^\n]+x[^\n]+Z",
+            r"(?:a+b{2}a(?:[0-9a-z]+)z{1})(?:a+b{2}a(?:[0-9a-z]+)z{1})(?:a+b{2}a(?:[0-9a-z]+)z{1})Z",
+            r"(?:a+b{2}a(?:[a-z]+)z{1})[a-z]+Z",
+            r"a+b{0,2}a+Z", r"a+b{0,2}a+b{0,2}Z", r"(?i)a+b{0,2}A+Z", r"\d+\s{0,2}\d+Z",
+        ):
+            with self.subTest(bad_regex=bad_pat):
+                with self.assertRaises(naru_read.NaruValidationError):
+                    naru_read.validate_regex(bad_pat)
+
+        # Direct decrypt_line rejects "encrypted" marker
+        with self.assertRaises(naru_read.NaruCryptoError):
+            naru_read.decrypt_line({"v": 1, "encrypted": False, "id": "x", "ts_ms": 1, "nonce": "a", "ct": "b"}, k_enc)
+
+        # Safe ordinary Korean/English patterns stay accepted
+        for ok_pat in (r"결제\s*\d+", r"카드\s*승인\s*[0-9,]+원", "Approved"):
+            with self.subTest(ok_regex=ok_pat):
+                self.assertIsNotNone(naru_read.validate_regex(ok_pat))
+
+        # 3. Fractional ISO timestamp normalization & bare partial date rejection
+        dt_frac = naru_read.parse_iso_timestamp("2026-12-30T12:00:00.123456789+09:00")
+        self.assertEqual(dt_frac.microsecond, 123456)
+        with self.assertRaises(naru_read.NaruValidationError):
+            naru_read.parse_time_bound("2026-12", is_until=False)
+
+        # 4. Same-file decrypt-audio refused & wildcard sender rule respected & audio_meta exempt
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "call.m4a.naru"
+            p.write_bytes(b"placeholder")
+            with self.assertRaises(naru_read.NaruValidationError):
+                naru_read.decrypt_audio_file(p, p, k_enc)
+
+            rule_wc = {"tag": "payment", "pkg": "com.bank", "channel_id": "alerts", "sender": "*", "pattern": ""}
+            self.assertTrue(naru_read.event_matches_rule({"pkg": "com.bank", "channel_id": "alerts", "sender": "Any"}, rule_wc))
+            compiled_wc = [naru_read.compile_rule(rule_wc)]
+            self.assertEqual(
+                naru_read.apply_rules_to_event({"kind": "audio_meta", "tag": "system", "pkg": "com.bank", "channel_id": "alerts"}, compiled_wc),
+                "system",
+            )
+            res_wc_only = _run_cli(["add-rule", "--root", tmp, "--tag", "payment", "--sender", "*", "--dry-run"], key=key_str)
+            self.assertNotEqual(res_wc_only.returncode, 0)
+
+            # 5. Corrupt 0-byte rulebook fails closed & --strict-encrypted rejects plaintext
+            rules_dir = Path(tmp) / "rules"
+            rules_dir.mkdir()
+            (rules_dir / "ai_rules.json.naru").write_text("", encoding="utf-8")
+            with self.assertRaises(naru_read.NaruCryptoError):
+                naru_read.load_rulebook(Path(tmp), k_enc)
+
+            ev_dir = Path(tmp) / "2026-12" / "events"
+            ev_dir.mkdir(parents=True)
+            plain_ev = {"v": 1, "id": "p1", "encrypted": False, "ts_ms": 1798600000000, "iso_time": "2026-12-30T12:06:40+09:00", "kind": "noti", "pkg": "a", "tag": "chat"}
+            (ev_dir / "2026-12-30.jsonl").write_text(naru_read.one_line_json(plain_ev) + "\n", encoding="utf-8")
+            res_strict = _run_cli(["query", "--root", tmp, "--no-rules", "--strict-encrypted"], key=key_str)
+            self.assertNotEqual(res_strict.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

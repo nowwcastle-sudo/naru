@@ -306,9 +306,11 @@ public final class MiniJson {
     }
 
     private static final class Parser {
+        private static final int MAX_DEPTH = 64;
         private final String s;
         private final int len;
         int pos;
+        int depth;
 
         Parser(String s) {
             this.s = s;
@@ -361,11 +363,15 @@ public final class MiniJson {
         }
 
         private Map<String, Object> readObject() {
+            if (++depth > MAX_DEPTH) {
+                throw new IllegalArgumentException("JSON nesting depth exceeds " + MAX_DEPTH);
+            }
             pos++; // '{'
             skipWs();
             Map<String, Object> map = new LinkedHashMap<String, Object>();
             if (pos < len && s.charAt(pos) == '}') {
                 pos++;
+                depth--;
                 return map;
             }
             while (true) {
@@ -387,6 +393,7 @@ public final class MiniJson {
                 }
                 char sep = s.charAt(pos++);
                 if (sep == '}') {
+                    depth--;
                     return map;
                 }
                 if (sep != ',') {
@@ -396,11 +403,15 @@ public final class MiniJson {
         }
 
         private List<Object> readArray() {
+            if (++depth > MAX_DEPTH) {
+                throw new IllegalArgumentException("JSON nesting depth exceeds " + MAX_DEPTH);
+            }
             pos++; // '['
             skipWs();
             List<Object> list = new ArrayList<Object>();
             if (pos < len && s.charAt(pos) == ']') {
                 pos++;
+                depth--;
                 return list;
             }
             while (true) {
@@ -411,6 +422,7 @@ public final class MiniJson {
                 }
                 char sep = s.charAt(pos++);
                 if (sep == ']') {
+                    depth--;
                     return list;
                 }
                 if (sep != ',') {

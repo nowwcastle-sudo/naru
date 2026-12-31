@@ -213,7 +213,11 @@ public final class NotiService extends NotificationListenerService {
             bgExec.execute(new Runnable() {
                 @Override
                 public void run() {
-                    storeNotification(snap);
+                    try {
+                        storeNotification(snap);
+                    } catch (Exception ignored) {
+                        // Never allow background notification worker thread to die silently.
+                    }
                 }
             });
         } catch (RejectedExecutionException ignored) {

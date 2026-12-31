@@ -174,7 +174,7 @@ public final class Crypto {
         if (!(vObj instanceof Long) || ((Long) vObj).longValue() != 1L) {
             throw new IllegalArgumentException("Unsupported envelope version");
         }
-        if (Boolean.FALSE.equals(env.get("encrypted"))) {
+        if (env.containsKey("encrypted")) {
             throw new IllegalArgumentException("Line is marked plaintext, not encrypted envelope");
         }
         String id = MiniJson.str(env, "id");
@@ -333,10 +333,14 @@ public final class Crypto {
     }
 
     static byte[] fromB64urlNoPad(String s) {
-        if (s == null) {
-            throw new IllegalArgumentException("Base64URL input is null");
+        if (s == null || s.indexOf('=') >= 0) {
+            throw new IllegalArgumentException("Invalid unpadded Base64URL input");
         }
-        return Base64.getUrlDecoder().decode(s);
+        byte[] decoded = Base64.getUrlDecoder().decode(s);
+        if (!b64urlNoPad(decoded).equals(s)) {
+            throw new IllegalArgumentException("Non-canonical Base64URL input");
+        }
+        return decoded;
     }
 
     static String hexLower(byte[] data) {

@@ -36,6 +36,7 @@ public final class DriveClient {
 
     private static final Pattern RATE_LIMIT_REASON =
             Pattern.compile("(?:user)?rateLimitExceeded", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SAFE_FILE_ID = Pattern.compile("^[A-Za-z0-9_-]+$");
 
     private final String apiBase;
     private final String tokenUrl;
@@ -139,6 +140,24 @@ public final class DriveClient {
         return MiniJson.str(user, "emailAddress", null);
     }
 
+    public static String fetchAboutEmailWithAccessToken(String apiBase, String accessToken) throws IOException {
+        if (accessToken == null || accessToken.trim().isEmpty()) {
+            return null;
+        }
+        String base = stripTrailingSlash(
+                apiBase == null || apiBase.trim().isEmpty() ? DEFAULT_API_BASE : apiBase.trim());
+        String path = "/drive/v3/about?fields=" + urlEnc("user(emailAddress)");
+        HttpURLConnection http = open("GET", base + path);
+        http.setRequestProperty("Authorization", "Bearer " + accessToken.trim());
+        Reply r = exchange(http, null, null);
+        if (r.status / 100 != 2) {
+            throw r.toException();
+        }
+        Map<String, Object> obj = parseObjectSafe(r.body);
+        Map<String, Object> user = MiniJson.map(obj, "user");
+        return MiniJson.str(user, "emailAddress", null);
+    }
+
     public synchronized String newId() throws IOException {
         if (idPool.isEmpty()) {
             Reply r = call("GET", "/drive/v3/files/generateIds?count=" + ID_POOL + "&space=drive&fields=ids", null);
@@ -191,10 +210,8 @@ public final class DriveClient {
     }
 
     public byte[] downloadFile(String fileId) throws IOException {
-        if (fileId == null || fileId.trim().isEmpty()) {
-            throw new IllegalArgumentException("fileId is empty");
-        }
-        String path = "/drive/v3/files/" + urlEnc(fileId.trim()) + "?alt=media";
+        String safeId = requireSafeFileId(fileId);
+        String path = "/drive/v3/files/" + urlEnc(safeId) + "?alt=media";
         String used = token(null);
         RawReply r = sendRaw("GET", path, used);
         if (r.status == 401) {
@@ -203,6 +220,12 @@ public final class DriveClient {
         if (r.status / 100 != 2) {
             String errBody = new String(r.bytes, StandardCharsets.UTF_8);
             throw new Reply(r.status, errBody, null, r.retryAfterMs).toException();
+        }
+        if (r.bytes.length > MAX_DOWNLOAD_BYTES) {
+            throw new DriveException(
+                    DriveException.LOCAL,
+                    "Remote file exceeds max download size (" + MAX_DOWNLOAD_BYTES + " bytes)",
+                    0L);
         }
         return r.bytes;
     }
@@ -229,6 +252,7 @@ public final class DriveClient {
         if (r.location == null || r.location.isEmpty()) {
             throw new IOException("Missing Location header on resumable create");
         }
+        validateSessionUri(r.location);
         return r.location;
     }
 
@@ -238,12 +262,13 @@ public final class DriveClient {
 
     public String startUpdate(String fileId, String mimeType, long modifiedMs, long totalBytes)
             throws IOException {
+        String safeId = requireSafeFileId(fileId);
         String body = modifiedMs <= 0L
                 ? "{}"
                 : MiniJson.obj("modifiedTime", DriveRules.isoUtc(modifiedMs));
         Reply r = call(
                 "POST",
-                "/upload/drive/v3/files/" + urlEnc(fileId) + "?uploadType=resumable&fields=id",
+                "/upload/drive/v3/files/" + urlEnc(safeId) + "?uploadType=resumable&fields=id",
                 body,
                 "X-HTTP-Method-Override", "PATCH",
                 "X-Upload-Content-Type", mimeType,
@@ -252,6 +277,7 @@ public final class DriveClient {
         if (r.location == null || r.location.isEmpty()) {
             throw new IOException("Missing Location header on resumable update");
         }
+        validateSessionUri(r.location);
         return r.location;
     }
 
@@ -263,6 +289,7 @@ public final class DriveClient {
      */
     public long put(String sessionUri, InputStream in, long totalBytes, long offset, int chunkSize)
             throws IOException {
+        validateSessionUri(sessionUri);
         if (in == null) {
             HttpURLConnection http = open("PUT", sessionUri);
             http.setDoOutput(true);
@@ -362,7 +389,12 @@ public final class DriveClient {
         HttpURLConnection http = open(method, apiBase + path);
         http.setRequestProperty("Authorization", "Bearer " + bearer);
         for (int i = 0; i + 1 < headers.length; i += 2) {
-            http.setRequestProperty(headers[i], headers[i + 1]);
+            String hk = headers[i];
+            String hv = headers[i + 1];
+            if (hv != null && (hv.indexOf('\r') >= 0 || hv.indexOf('\n') >= 0)) {
+                throw new IllegalArgumentException("Header value contains CRLF for " + hk);
+            }
+            http.setRequestProperty(hk, hv);
         }
         byte[] payload = json == null ? null : json.getBytes(StandardCharsets.UTF_8);
         return exchange(http, json == null ? null : "application/json; charset=UTF-8", payload);
@@ -377,7 +409,8 @@ public final class DriveClient {
             byte[] bytes = new byte[0];
             if (in != null) {
                 try (InputStream s = in) {
-                    bytes = DriveRules.readUpTo(s, status < 400 ? MAX_DOWNLOAD_BYTES : MAX_BODY_BYTES);
+                    int cap = status < 400 ? (MAX_DOWNLOAD_BYTES + 1) : MAX_BODY_BYTES;
+                    bytes = DriveRules.readUpTo(s, cap);
                 }
             }
             return new RawReply(status, bytes, EventRules.retryAfterMs(http.getHeaderField("Retry-After")));
@@ -563,6 +596,44 @@ public final class DriveClient {
         }
         String directReason = MiniJson.str(obj, "reason", "");
         return directReason.isEmpty() ? fallback : directReason;
+    }
+
+    private static String requireSafeFileId(String fileId) {
+        if (fileId == null) {
+            throw new IllegalArgumentException("fileId is empty");
+        }
+        String trimmed = fileId.trim();
+        if (trimmed.isEmpty() || !SAFE_FILE_ID.matcher(trimmed).matches()) {
+            throw new IllegalArgumentException("Invalid Drive fileId");
+        }
+        return trimmed;
+    }
+
+    private void validateSessionUri(String sessionUri) {
+        if (sessionUri == null || sessionUri.trim().isEmpty()) {
+            throw new IllegalArgumentException("sessionUri is empty");
+        }
+        URI target;
+        URI base;
+        try {
+            target = URI.create(sessionUri.trim());
+            base = URI.create(apiBase);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Malformed sessionUri", e);
+        }
+        String tScheme = target.getScheme() == null ? "" : target.getScheme().toLowerCase(java.util.Locale.US);
+        String tHost = target.getHost() == null ? "" : target.getHost().toLowerCase(java.util.Locale.US);
+        String bScheme = base.getScheme() == null ? "" : base.getScheme().toLowerCase(java.util.Locale.US);
+        String bHost = base.getHost() == null ? "" : base.getHost().toLowerCase(java.util.Locale.US);
+        boolean sameOrigin = tScheme.equals(bScheme)
+                && tHost.equals(bHost)
+                && target.getPort() == base.getPort();
+        boolean googleHttps = "https".equals(tScheme)
+                && ("www.googleapis.com".equals(tHost) || tHost.endsWith(".googleapis.com"))
+                && target.getPort() == -1;
+        if (!sameOrigin && !googleHttps) {
+            throw new SecurityException("Untrusted resumable upload sessionUri origin: " + tHost);
+        }
     }
 
     private static String stripTrailingSlash(String url) {

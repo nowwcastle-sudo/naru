@@ -58,9 +58,9 @@ public final class DriveAndWebhookTest {
         assert authUrl.contains("drive.file");
         assert authUrl.contains("state=" + state);
 
-        // Reverse client ID redirect URI generation
+        // Reverse client ID redirect URI generation (lowercased scheme)
         assert "com.googleusercontent.apps.demo-12345:/oauth2redirect".equals(
-                OAuthPkce.reverseClientIdRedirectUri("demo-12345.apps.googleusercontent.com"));
+                OAuthPkce.reverseClientIdRedirectUri("DEMO-12345.apps.googleusercontent.com"));
         assert "com.googleusercontent.apps.demo-12345:/oauth2redirect".equals(
                 OAuthPkce.reverseClientIdRedirectUri("  demo-12345.apps.googleusercontent.com  "));
         assert "".equals(OAuthPkce.reverseClientIdRedirectUri(""));
@@ -98,7 +98,14 @@ public final class DriveAndWebhookTest {
             // Expected
         }
 
-        // CSRF state mismatch rejected
+        // CSRF state mismatch rejected even when error param is spoofed
+        try {
+            OAuthPkce.extractAuthCode(
+                    OAuthPkce.REDIRECT_URI + "?error=spoofed&error_description=fake&state=wrong_state", state);
+            throw new AssertionError("Expected CSRF mismatch before error handling");
+        } catch (SecurityException expected) {
+            // Expected
+        }
         try {
             OAuthPkce.extractAuthCode(OAuthPkce.REDIRECT_URI + "?code=abc&state=wrong_state", state);
             throw new AssertionError("Expected CSRF mismatch");
@@ -106,7 +113,7 @@ public final class DriveAndWebhookTest {
             // Expected
         }
 
-        // access_denied error rejected
+        // access_denied error rejected when state matches, description clipped
         try {
             OAuthPkce.extractAuthCode(OAuthPkce.REDIRECT_URI + "?error=access_denied&state=" + state, state);
             throw new AssertionError("Expected access_denied error");
@@ -124,13 +131,23 @@ public final class DriveAndWebhookTest {
             Future<String> callbackFuture = exec.submit(new Callable<String>() {
                 @Override
                 public String call() throws Exception {
-                    return receiver.awaitCallback(5000L);
+                    return receiver.awaitRedirectUri(5000L, state);
                 }
             });
 
             // 1) Browser noise request -> 404 Not Found
             String favResp = sendRawHttpGet("127.0.0.1", receiver.getPort(), "/favicon.ico");
             assert favResp.startsWith("HTTP/1.1 404") : "Expected 404 for /favicon.ico, got: " + favResp;
+
+            // 1b) Forged callback with wrong CSRF state -> 400 Bad Request, loop stays alive
+            String badStateResp = sendRawHttpGet(
+                    "127.0.0.1", receiver.getPort(), "/callback?code=evil&state=wrong_csrf");
+            assert badStateResp.startsWith("HTTP/1.1 400") : "Expected 400 for wrong state, got: " + badStateResp;
+
+            // 1c) Malformed percent-encoding -> 400 Bad Request, loop stays alive
+            String badEncResp = sendRawHttpGet(
+                    "127.0.0.1", receiver.getPort(), "/callback?state=%ZZ");
+            assert badEncResp.startsWith("HTTP/1.1 400") : "Expected 400 for bad encoding, got: " + badEncResp;
 
             // 2) Actual OAuth redirect -> 200 OK HTML + callback URI returned
             String cbResp = sendRawHttpGet(
@@ -151,6 +168,14 @@ public final class DriveAndWebhookTest {
                 receiver.awaitCallback(60L);
                 throw new AssertionError("Expected LoopbackReceiver timeout IOException");
             } catch (IOException expected) {
+                // Expected
+            }
+
+            // 4) Non-canonical Base64URL rejected by Crypto.fromB64urlNoPad
+            try {
+                Crypto.fromB64urlNoPad("AAEC=");
+                throw new AssertionError("Expected padded Base64URL rejection");
+            } catch (IllegalArgumentException expected) {
                 // Expected
             }
         } finally {
@@ -408,6 +433,25 @@ public final class DriveAndWebhookTest {
             String updUri = client.startUpdate("file_day_1", "application/x-ndjson", updBytes.length);
             assert updUri.endsWith("/resumable/upd_1");
             assert client.put(updUri, new ByteArrayInputStream(updBytes), updBytes.length, 0L, 0) == -1L;
+
+            // Invalid fileId rejected
+            try {
+                client.downloadFile("../evil");
+                throw new AssertionError("Expected IllegalArgumentException for unsafe fileId");
+            } catch (IllegalArgumentException expected) {
+                // Expected
+            }
+
+            // Deeply nested JSON rejected by MiniJson MAX_DEPTH
+            StringBuilder deep = new StringBuilder();
+            for (int i = 0; i < 80; i++) deep.append('[');
+            for (int i = 0; i < 80; i++) deep.append(']');
+            try {
+                MiniJson.parseValue(deep.toString());
+                throw new AssertionError("Expected nesting depth rejection");
+            } catch (IllegalArgumentException expected) {
+                // Expected
+            }
         } finally {
             server.stop(0);
         }

@@ -13,6 +13,8 @@ import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PersistableBundle;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -511,9 +513,9 @@ final class UiKit {
         return new ShellViews(root, tab1Btn, tab2Btn, oauthBanner, contentContainer);
     }
 
-    static void copyNaruKeyToClipboard(Context c) {
-        String key = Config.ensureNaruKey(c);
-        ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+    static void copyNaruKeyToClipboard(final Context c) {
+        final String key = Config.ensureNaruKey(c);
+        final ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) {
             Toast.makeText(c, "클립보드를 사용할 수 없습니다.", Toast.LENGTH_SHORT).show();
             return;
@@ -525,6 +527,30 @@ final class UiKit {
             clip.getDescription().setExtras(extras);
         }
         cm.setPrimaryClip(clip);
-        Toast.makeText(c, "NARU_KEY를 클립보드에 복사했습니다.", Toast.LENGTH_SHORT).show();
+        final Context appCtx = c.getApplicationContext();
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ClipboardManager mgr = (ClipboardManager) appCtx.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (mgr != null && mgr.hasPrimaryClip()) {
+                        ClipData cur = mgr.getPrimaryClip();
+                        if (cur != null && cur.getItemCount() > 0) {
+                            CharSequence cs = cur.getItemAt(0).getText();
+                            if (cs != null && key.equals(cs.toString())) {
+                                if (Build.VERSION.SDK_INT >= 28) {
+                                    mgr.clearPrimaryClip();
+                                } else {
+                                    mgr.setPrimaryClip(ClipData.newPlainText("", ""));
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Best-effort clipboard auto-clear.
+                }
+            }
+        }, 60_000L);
+        Toast.makeText(c, "NARU_KEY를 클립보드에 복사했습니다 (60초 후 자동 삭제).", Toast.LENGTH_SHORT).show();
     }
 }

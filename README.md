@@ -32,7 +32,7 @@ Open Naru (`Tab 1: 연결 & 설정`) and complete three steps:
    - Official builds inject `NARU_OAUTH_CLIENT_ID` at build time; self-builders without a built-in ID can enter a **Custom Client ID** directly in Tab 1.
 3. **`NARU_KEY` Security Key**: Tap **Copy Key** (or **Generate / Regenerate**). A 32-byte `naru1_...` key is auto-generated on first run when encryption is enabled so no captured event is ever stored unencrypted or dropped before onboarding finishes.
 
-Use `Tab 2: 미분류 빠른 교정` to classify rolling last-48h unclassified `(pkg, channel_id, sender)` groups (max 50 groups) with one tap (`payment`, `delivery`, `chat`, `promo`, `system`, `ignore`, or `+ 커스텀 태그`). Assigning `ignore` immediately drops future matching events before they enter `outbox.db`.
+Use `Tab 2: 미분류 빠른 교정` to classify rolling last-48h unclassified `(pkg, channel_id, sender)` groups (max 50 groups) with one tap (`otp`, `payment`, `delivery`, `chat`, `promo`, `system`, `ignore`, or `+ 커스텀 태그`). Assigning `ignore` immediately drops future matching events before they enter `outbox.db`.
 
 ## Zero-Knowledge Encryption & `NARU_KEY`
 
@@ -68,7 +68,7 @@ export NARU_KEY="naru1_..."
 python3 tools/naru_read.py query --root ./Naru_Archive --since 2026-12-01 --until 2026-12-31 --tag payment --json
 
 # Decrypt a 64KB-chunked recording
-python3 tools/naru_read.py decrypt-audio --input ./Naru_Archive/2026-12/recordings/call.m4a.naru --output /tmp/call.m4a
+python3 tools/naru_read.py decrypt-audio --input ./Naru_Archive/2026-12/recordings/call.m4a.naru --output ./dec_call.m4a
 
 # Inspect unprocessed Tab-2 quick-fix feedback events
 python3 tools/naru_read.py pending-feedback --root ./Naru_Archive

@@ -330,7 +330,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
         String driveConv = maskDrive ? Masker.maskText(safeConv) : safeConv;
         String driveSender = maskDrive ? Masker.maskText(safeSender) : safeSender;
         String driveTitle = maskDrive ? Masker.maskText(safeTitle) : safeTitle;
-        String driveBody = maskDrive ? Masker.maskText(safeBody) : safeBody;
+        String driveBody = maskDrive ? Masker.maskBodyWithContext(safeTag, safeTitle, safeBody) : safeBody;
 
         Map<String, Object> driveInner = buildEventMap(
                 tsMs, isoTime, safeKind, safePkg, safeApp, safeChan, safeCat,
@@ -348,13 +348,16 @@ public final class OutboxStore extends SQLiteOpenHelper {
             driveLine = MiniJson.oneLine(MiniJson.stringify(plainEnvelope));
         }
 
-        // Webhook payload_json is ALWAYS masked.
+        // Webhook payload_json is ALWAYS masked, and encrypted at rest when encryptText is enabled.
         Map<String, Object> webhookPayload = buildEventMap(
                 tsMs, isoTime, safeKind, safePkg, safeApp, safeChan, safeCat,
                 Masker.maskText(safeConv), Masker.maskText(safeSender),
-                Masker.maskText(safeTitle), Masker.maskText(safeBody),
+                Masker.maskText(safeTitle), Masker.maskBodyWithContext(safeTag, safeTitle, safeBody),
                 safeTag, true, extraFields);
-        String payloadJson = MiniJson.oneLine(MiniJson.stringify(webhookPayload));
+        String webhookPlain = MiniJson.oneLine(MiniJson.stringify(webhookPayload));
+        String payloadJson = encryptText
+                ? Crypto.encryptLine(keySet, id, tsMs, webhookPlain)
+                : webhookPlain;
 
         return enqueueEvent(id, dayKey, tsMs, safeKind, safePkg, safeTag, payloadJson, driveLine);
     }
@@ -562,6 +565,63 @@ public final class OutboxStore extends SQLiteOpenHelper {
         }
     }
 
+    public void clearDriveAccountState() {
+        List<String> orphanStaging = new ArrayList<String>();
+        synchronized (writeLock) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                Cursor c = db.rawQuery(
+                        "SELECT staging_path FROM audio_uploads WHERE state = ? AND staging_path IS NOT NULL",
+                        new String[]{String.valueOf(AUDIO_STATE_PENDING)});
+                try {
+                    while (c.moveToNext()) {
+                        String p = c.getString(0);
+                        if (p != null && !p.isEmpty()) {
+                            orphanStaging.add(p);
+                        }
+                    }
+                } finally {
+                    c.close();
+                }
+                db.delete("day_files", null, null);
+                ContentValues cv = new ContentValues();
+                cv.putNull("file_id");
+                cv.putNull("session_uri");
+                cv.putNull("staging_path");
+                cv.put("enc_size", 0L);
+                cv.put("attempts", 0);
+                cv.put("next_try_ms", 0L);
+                db.update("audio_uploads", cv, "state = ?", new String[]{String.valueOf(AUDIO_STATE_PENDING)});
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+            deleteDayCacheFiles(null);
+        }
+        for (String path : orphanStaging) {
+            try {
+                File f = new File(path);
+                if (f.exists()) {
+                    f.delete();
+                }
+            } catch (Exception ignored) {
+                // Best-effort cleanup of orphaned staging blob.
+            }
+        }
+    }
+
+    public void resetFailedAudioUploads() {
+        synchronized (writeLock) {
+            SQLiteDatabase db = getWritableDatabase();
+            ContentValues cv = new ContentValues();
+            cv.put("state", AUDIO_STATE_PENDING);
+            cv.put("attempts", 0);
+            cv.put("next_try_ms", 0L);
+            db.update("audio_uploads", cv, "state = ?", new String[]{String.valueOf(AUDIO_STATE_FAILED)});
+        }
+    }
+
     private static boolean isValidDayKey(String dayKey) {
         return dayKey != null && DAY_KEY_PATTERN.matcher(dayKey).matches();
     }
@@ -759,7 +819,9 @@ public final class OutboxStore extends SQLiteOpenHelper {
         String safeChan = EventRules.clip(EventRules.safe(channelId), EventRules.MAX_FIELD_CHARS);
         String safeSender = EventRules.clip(Masker.maskText(EventRules.safe(sender)), EventRules.MAX_FIELD_CHARS);
         String safeTitle = EventRules.clip(Masker.maskText(EventRules.safe(sampleTitle)), EventRules.MAX_FIELD_CHARS);
-        String safeBody = EventRules.clip(Masker.maskText(EventRules.safe(sampleBody)), 300);
+        String safeBody = EventRules.clip(
+                Masker.maskBodyWithContext("unclassified", EventRules.safe(sampleTitle), EventRules.safe(sampleBody)),
+                300);
         synchronized (writeLock) {
             SQLiteDatabase db = getWritableDatabase();
             db.beginTransaction();
@@ -859,13 +921,36 @@ public final class OutboxStore extends SQLiteOpenHelper {
             String sender,
             String sampleTitle,
             String sampleBody) {
+        assignTagOverride(
+                c,
+                groupKey,
+                tag,
+                pkg,
+                app,
+                channelId,
+                sender,
+                sampleTitle,
+                sampleBody,
+                groupKey != null && groupKey.endsWith("|*"));
+    }
+
+    public void assignTagOverride(
+            Context c,
+            String groupKey,
+            String tag,
+            String pkg,
+            String app,
+            String channelId,
+            String sender,
+            String sampleTitle,
+            String sampleBody,
+            boolean isWildcard) {
         if (groupKey == null || groupKey.isEmpty() || tag == null || tag.trim().isEmpty()) {
             return;
         }
         ensureOverridesLoaded();
         String cleanTag = tag.trim();
         long now = System.currentTimeMillis();
-        boolean isWildcard = groupKey.endsWith("|*");
 
         // Update O(1) lookup map immediately before DB/enqueue.
         tagOverrides.put(groupKey, cleanTag);
@@ -893,20 +978,31 @@ public final class OutboxStore extends SQLiteOpenHelper {
             }
         }
 
-        String fbSender = isWildcard ? "*" : EventRules.safe(sender);
+        boolean mask = Config.maskSensitive(c);
+        String rawSender = isWildcard ? "*" : EventRules.safe(sender);
+        String fbSender = isWildcard ? "*" : (mask ? Masker.maskText(rawSender) : rawSender);
+        String fbGroupKey = mask
+                ? (isWildcard ? EventRules.channelWildcardKey(pkg, channelId)
+                        : EventRules.groupKey(pkg, channelId, fbSender))
+                : groupKey;
+        String fbTitle = mask ? Masker.maskText(EventRules.safe(sampleTitle)) : EventRules.safe(sampleTitle);
+        String fbBody = mask
+                ? Masker.maskBodyWithContext(cleanTag, sampleTitle, EventRules.safe(sampleBody))
+                : EventRules.safe(sampleBody);
+
         Map<String, Object> feedback = new LinkedHashMap<String, Object>();
-        feedback.put("group_key", groupKey);
+        feedback.put("group_key", fbGroupKey);
         feedback.put("pkg", EventRules.safe(pkg));
         feedback.put("channel_id", EventRules.safe(channelId));
-        feedback.put("sender", isWildcard ? "*" : Masker.maskText(fbSender));
+        feedback.put("sender", fbSender);
         feedback.put("assigned_tag", cleanTag);
-        feedback.put("sample_title", Masker.maskText(EventRules.safe(sampleTitle)));
-        feedback.put("sample_body", Masker.maskText(EventRules.safe(sampleBody)));
+        feedback.put("sample_title", fbTitle);
+        feedback.put("sample_body", fbBody);
 
         Map<String, Object> extra = new LinkedHashMap<String, Object>();
         extra.put("feedback", feedback);
 
-        String canonical = EventRules.canonicalIdentityTagFeedback(pkg, channelId, fbSender, now, cleanTag);
+        String canonical = EventRules.canonicalIdentityTagFeedback(pkg, channelId, rawSender, now, cleanTag);
         enqueueBuiltEvent(
                 c,
                 now,
@@ -917,8 +1013,8 @@ public final class OutboxStore extends SQLiteOpenHelper {
                 "",
                 "",
                 fbSender,
-                sampleTitle,
-                sampleBody,
+                fbTitle,
+                fbBody,
                 cleanTag,
                 canonical,
                 extra);

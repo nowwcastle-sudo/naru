@@ -235,7 +235,7 @@ if errorlevel 1 (
     echo [Naru][ERROR] Failed to copy manifest for %V%.
     exit /b 1
 )
-powershell -NoProfile -Command "$q=[string][char]34; $bs=[string][char]92; $cr=[string][char]13; $lf=[string][char]10; $utf8=New-Object System.Text.UTF8Encoding($false); $id=[Environment]::GetEnvironmentVariable('NARU_OAUTH_CLIENT_ID'); if($null -eq $id){$id=''}; $id=$id.Trim(); $esc=$id.Replace($bs,$bs+$bs).Replace($q,$bs+$q).Replace($cr,'').Replace($lf,''); $l4=('    static final boolean IS_FULL = '+$env:NARU_TMP_IS_FULL+';'); $l5=('    static final String VARIANT = '+$q+$env:NARU_TMP_VARIANT+$q+';'); $l6=('    static final String DEFAULT_OAUTH_CLIENT_ID = '+$q+$esc+$q+';'); $lines=@('package io.github.nowwcastle.naru;','','final class BuildConfig {',$l4,$l5,$l6,'}'); [IO.File]::WriteAllLines($env:NARU_TMP_BC_PATH,$lines,$utf8); $suf='.apps.googleusercontent.com'; if($id.ToLowerInvariant().EndsWith($suf) -and $id.Length -gt $suf.Length){ $pref=$id.Substring(0,$id.Length-$suf.Length).Trim(); if($pref -match '^[A-Za-z0-9.+-]+$'){ $scheme='com.googleusercontent.apps.'+$pref; $xml=[IO.File]::ReadAllText($env:NARU_TMP_MANIFEST,$utf8); if($xml -notmatch [regex]::Escape($scheme)){ $nl=[Environment]::NewLine; $marker='        </activity>'; $flt='            <intent-filter>'+$nl+'                <action android:name='+$q+'android.intent.action.VIEW'+$q+'/>'+$nl+'                <category android:name='+$q+'android.intent.category.DEFAULT'+$q+'/>'+$nl+'                <category android:name='+$q+'android.intent.category.BROWSABLE'+$q+'/>'+$nl+'                <data android:scheme='+$q+$scheme+$q+'/>'+$nl+'            </intent-filter>'+$nl+$marker; $idx=$xml.IndexOf($marker); if($idx -ge 0){ $xml=$xml.Substring(0,$idx)+$flt+$xml.Substring($idx+$marker.Length); [IO.File]::WriteAllText($env:NARU_TMP_MANIFEST,$xml,$utf8) } } } }"
+powershell -NoProfile -Command "$q=[string][char]34; $bs=[string][char]92; $cr=[string][char]13; $lf=[string][char]10; $utf8=New-Object System.Text.UTF8Encoding($false); $id=[Environment]::GetEnvironmentVariable('NARU_OAUTH_CLIENT_ID'); if($null -eq $id){$id=''}; $id=$id.Trim(); $esc=$id.Replace($bs,$bs+$bs).Replace($q,$bs+$q).Replace($cr,'').Replace($lf,''); $l4=('    static final boolean IS_FULL = '+$env:NARU_TMP_IS_FULL+';'); $l5=('    static final String VARIANT = '+$q+$env:NARU_TMP_VARIANT+$q+';'); $l6=('    static final String DEFAULT_OAUTH_CLIENT_ID = '+$q+$esc+$q+';'); $lines=@('package io.github.nowwcastle.naru;','','final class BuildConfig {',$l4,$l5,$l6,'}'); [IO.File]::WriteAllLines($env:NARU_TMP_BC_PATH,$lines,$utf8); $suf='.apps.googleusercontent.com'; if($id.ToLowerInvariant().EndsWith($suf) -and $id.Length -gt $suf.Length){ $pref=$id.Substring(0,$id.Length-$suf.Length).Trim().ToLowerInvariant(); if($pref -match '^[a-z0-9.+-]+$'){ $scheme='com.googleusercontent.apps.'+$pref; $xml=[IO.File]::ReadAllText($env:NARU_TMP_MANIFEST,$utf8); if($xml -notmatch [regex]::Escape($scheme)){ $nl=[Environment]::NewLine; $marker='        </activity>'; $flt='            <intent-filter>'+$nl+'                <action android:name='+$q+'android.intent.action.VIEW'+$q+'/>'+$nl+'                <category android:name='+$q+'android.intent.category.DEFAULT'+$q+'/>'+$nl+'                <category android:name='+$q+'android.intent.category.BROWSABLE'+$q+'/>'+$nl+'                <data android:scheme='+$q+$scheme+$q+' android:path='+$q+'/oauth2redirect'+$q+'/>'+$nl+'            </intent-filter>'+$nl+$marker; $idx=$xml.IndexOf($marker); if($idx -ge 0){ $xml=$xml.Substring(0,$idx)+$flt+$xml.Substring($idx+$marker.Length); [IO.File]::WriteAllText($env:NARU_TMP_MANIFEST,$xml,$utf8) } } } }"
 if errorlevel 1 (
     echo [Naru][ERROR] Failed to generate BuildConfig.java / manifest for %V%.
     exit /b 1
@@ -284,34 +284,46 @@ popd
 if errorlevel 1 exit /b 1
 
 set "KS_FILE=build\dev.keystore"
-set "KS_PASS=android"
 set "KS_ALIAS=narudev"
-set "KEY_PASS=android"
+set "KS_PASS_ARG=env:NARU_DEV_KS_PASS"
+set "KEY_PASS_ARG=env:NARU_DEV_KS_PASS"
 
-if defined NARU_KEYSTORE (
-    if not exist "%NARU_KEYSTORE%" (
-        echo [Naru][ERROR] NARU_KEYSTORE does not exist: %NARU_KEYSTORE%
-        exit /b 1
-    )
-    set "KS_FILE=%NARU_KEYSTORE%"
-    if defined NARU_KS_PASS set "KS_PASS=%NARU_KS_PASS%"
-    if defined NARU_KEY_ALIAS set "KS_ALIAS=%NARU_KEY_ALIAS%"
-    if defined NARU_KEY_PASS (
-        set "KEY_PASS=%NARU_KEY_PASS%"
-    ) else (
-        set "KEY_PASS=%KS_PASS%"
-    )
+if not defined NARU_KEYSTORE goto :use_dev_ks
+if not exist "%NARU_KEYSTORE%" (
+    echo [Naru][ERROR] NARU_KEYSTORE does not exist: %NARU_KEYSTORE%
+    exit /b 1
+)
+if not defined NARU_KS_PASS (
+    echo [Naru][ERROR] NARU_KS_PASS must be set when NARU_KEYSTORE is specified.
+    exit /b 1
+)
+set "KS_FILE=%NARU_KEYSTORE%"
+set "KS_PASS_ARG=env:NARU_KS_PASS"
+if defined NARU_KEY_ALIAS set "KS_ALIAS=%NARU_KEY_ALIAS%"
+if defined NARU_KEY_PASS (
+    set "KEY_PASS_ARG=env:NARU_KEY_PASS"
 ) else (
-    if not exist "build\dev.keystore" (
-        echo [Naru] Generating build\dev.keystore...
-        "%KEYTOOL_EXE%" -genkeypair -noprompt -keystore "build\dev.keystore" -storepass android -alias narudev -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Naru Dev, O=Naru, C=US"
-        if errorlevel 1 exit /b 1
+    set "KEY_PASS_ARG=env:NARU_KS_PASS"
+)
+goto :do_sign
+
+:use_dev_ks
+set "NARU_DEV_KS_PASS=android"
+if not exist "build\dev.keystore" (
+    echo [Naru] Generating build\dev.keystore...
+    "%KEYTOOL_EXE%" -genkeypair -noprompt -keystore "build\dev.keystore" -storepass android -alias narudev -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Naru Dev, O=Naru, C=US"
+    if errorlevel 1 (
+        set "NARU_DEV_KS_PASS="
+        exit /b 1
     )
 )
 
+:do_sign
 set "OUT_APK=build\naru-%V%.apk"
-call "%BT%\apksigner.bat" sign --ks "%KS_FILE%" --ks-pass "pass:%KS_PASS%" --ks-key-alias "%KS_ALIAS%" --key-pass "pass:%KEY_PASS%" --out "%OUT_APK%" "build\%V%\aligned.apk"
-if errorlevel 1 exit /b 1
+call "%BT%\apksigner.bat" sign --ks "%KS_FILE%" --ks-pass "%KS_PASS_ARG%" --ks-key-alias "%KS_ALIAS%" --key-pass "%KEY_PASS_ARG%" --out "%OUT_APK%" "build\%V%\aligned.apk"
+set "SIGN_RC=%ERRORLEVEL%"
+set "NARU_DEV_KS_PASS="
+if not "%SIGN_RC%"=="0" exit /b %SIGN_RC%
 
 call "%BT%\apksigner.bat" verify --print-certs "%OUT_APK%"
 if errorlevel 1 exit /b 1

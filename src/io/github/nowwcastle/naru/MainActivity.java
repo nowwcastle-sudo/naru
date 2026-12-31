@@ -2,17 +2,18 @@ package io.github.nowwcastle.naru;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -22,6 +23,7 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -31,12 +33,14 @@ import java.util.concurrent.RejectedExecutionException;
  * Delegates Tab 1 (SettingsTab) and Tab 2 (QuickFixTab), runs DB/crypto/App-query/OAuth work
  * off the UI thread, and manages API 29-36 WindowInsets & OAuth loopback/scheme callbacks.
  */
-public final class MainActivity extends Activity implements SettingsTab.Host, QuickFixTab.Host {
+public final class MainActivity extends Activity
+        implements SettingsTab.Host, QuickFixTab.Host, OAuthCoordinator.Callback {
 
     private static final int REQ_SAF_TREE = 1001;
     private static final int REQ_POST_NOTI = 1002;
     private static final int REQ_SMS = 1003;
     private static final long LOOPBACK_TIMEOUT_MS = 180_000L;
+    private static final int MAX_USER_MSG_CHARS = 200;
 
     private final ExecutorService bgExec = Executors.newSingleThreadExecutor();
 
@@ -50,14 +54,17 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
     private FrameLayout contentContainer;
     private TextView oauthBanner;
 
-    private volatile OAuthPkce.LoopbackReceiver activeLoopback;
-    private volatile Thread activeLoopbackThread;
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 33) {
+            setRecentsScreenshotEnabled(false);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
         Config.ensureNaruKey(this);
         buildShell();
+        OAuthCoordinator.attachCallback(this);
         handleIntent(getIntent());
         renderCurrentTab();
         BridgeService.start(this);
@@ -81,7 +88,10 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
 
     @Override
     protected void onDestroy() {
-        closeActiveLoopback();
+        OAuthCoordinator.detachCallback(this);
+        if (!isChangingConfigurations()) {
+            SettingsTab.clearDraftSecret();
+        }
         bgExec.shutdownNow();
         super.onDestroy();
     }
@@ -147,7 +157,8 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
     public void applyTagChoice(
             final OutboxStore.UnclassifiedGroupRow group,
             final String overrideKey,
-            final String tag) {
+            final String tag,
+            final boolean isWildcard) {
         if (isFinishing() || isDestroyed() || group == null || tag == null) {
             return;
         }
@@ -157,24 +168,29 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
             bgExec.execute(new Runnable() {
                 @Override
                 public void run() {
-                    OutboxStore.get(MainActivity.this).assignTagOverride(
-                            MainActivity.this,
-                            targetKey,
-                            tag,
-                            group.pkg,
-                            group.app,
-                            group.channelId,
-                            group.sender,
-                            group.sampleTitle,
-                            group.sampleBody);
-                    SinkDispatcher.onEventQueued(MainActivity.this);
-                    runOnUiIfAlive(new Runnable() {
-                        @Override
-                        public void run() {
-                            toast("'" + tag + "' 태그 적용됨");
-                            renderCurrentTab();
-                        }
-                    });
+                    try {
+                        OutboxStore.get(MainActivity.this).assignTagOverride(
+                                MainActivity.this,
+                                targetKey,
+                                tag,
+                                group.pkg,
+                                group.app,
+                                group.channelId,
+                                group.sender,
+                                group.sampleTitle,
+                                group.sampleBody,
+                                isWildcard);
+                        SinkDispatcher.onEventQueued(MainActivity.this);
+                        runOnUiIfAlive(new Runnable() {
+                            @Override
+                            public void run() {
+                                toast("'" + tag + "' 태그 적용됨");
+                                renderCurrentTab();
+                            }
+                        });
+                    } catch (Exception ignored) {
+                        // Guard activity background worker.
+                    }
                 }
             });
         } catch (RejectedExecutionException ignored) {
@@ -214,6 +230,10 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
 
     @Override
     public boolean isNotificationListenerEnabled() {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            return nm.isNotificationListenerAccessGranted(new ComponentName(this, NotiService.class));
+        }
         String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
         if (flat == null || flat.isEmpty()) {
             return false;
@@ -280,7 +300,7 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
             return;
         }
         String mode = Config.oauthRedirectMode(this);
-        closeActiveLoopback();
+        OAuthCoordinator.closeLoopback();
 
         final String redirectUri;
         OAuthPkce.LoopbackReceiver newReceiver = null;
@@ -289,7 +309,7 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
                 newReceiver = new OAuthPkce.LoopbackReceiver();
                 redirectUri = newReceiver.redirectUri();
             } catch (IOException e) {
-                toast("로컬 루프백 수신기 시작 실패: " + e.getMessage());
+                toast("로컬 루프백 수신기 시작 실패: " + clipMsg(e.getMessage()));
                 return;
             }
         } else if (OAuthPkce.REDIRECT_MODE_REVERSE.equals(mode)) {
@@ -308,7 +328,8 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
         Config.savePkcePending(this, verifier, state, clientId, redirectUri);
 
         if (newReceiver != null) {
-            startLoopbackAwaitThread(newReceiver);
+            OAuthCoordinator.startLoopback(
+                    newReceiver, LOOPBACK_TIMEOUT_MS, state, getApplicationContext());
             showOAuthBanner("로컬 루프백 대기 중 (" + redirectUri + ")...", false);
         }
 
@@ -317,71 +338,34 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
         try {
             startActivity(intent);
         } catch (ActivityNotFoundException e) {
-            closeActiveLoopback();
+            OAuthCoordinator.closeLoopback();
             Config.clearPkcePending(this);
             toast("브라우저를 열 수 없습니다.");
         } catch (Exception e) {
-            closeActiveLoopback();
+            OAuthCoordinator.closeLoopback();
             Config.clearPkcePending(this);
-            toast("브라우저를 열 수 없습니다: " + e.getMessage());
+            toast("브라우저를 열 수 없습니다: " + clipMsg(e.getMessage()));
         }
     }
 
-    private void startLoopbackAwaitThread(final OAuthPkce.LoopbackReceiver receiver) {
-        activeLoopback = receiver;
-        Thread t = new Thread(new Runnable() {
+    @Override
+    public void onLoopbackResult(final String callbackUri) {
+        runOnUiIfAlive(new Runnable() {
             @Override
             public void run() {
-                try {
-                    final String callbackUri = receiver.awaitRedirectUri(LOOPBACK_TIMEOUT_MS);
-                    runOnUiIfAlive(new Runnable() {
-                        @Override
-                        public void run() {
-                            completeOAuthCallback(callbackUri);
-                        }
-                    });
-                } catch (final IOException e) {
-                    if (activeLoopback == receiver && !isFinishing() && !isDestroyed()) {
-                        runOnUiIfAlive(new Runnable() {
-                            @Override
-                            public void run() {
-                                Config.clearPkcePending(MainActivity.this);
-                                showOAuthBanner("OAuth 루프백 대기 종료: " + e.getMessage(), true);
-                            }
-                        });
-                    }
-                } finally {
-                    try {
-                        receiver.close();
-                    } catch (IOException ignored) {
-                        // Best-effort socket close.
-                    }
-                    if (activeLoopback == receiver) {
-                        activeLoopback = null;
-                    }
-                }
+                completeOAuthCallback(callbackUri);
             }
-        }, "naru-oauth-loopback");
-        t.setDaemon(true);
-        activeLoopbackThread = t;
-        t.start();
+        });
     }
 
-    private void closeActiveLoopback() {
-        OAuthPkce.LoopbackReceiver prev = activeLoopback;
-        activeLoopback = null;
-        if (prev != null) {
-            try {
-                prev.close();
-            } catch (IOException ignored) {
-                // Best-effort close.
+    @Override
+    public void onLoopbackError(final String message) {
+        runOnUiIfAlive(new Runnable() {
+            @Override
+            public void run() {
+                showOAuthBanner("OAuth 루프백 대기 종료: " + clipMsg(message), true);
             }
-        }
-        Thread prevThread = activeLoopbackThread;
-        activeLoopbackThread = null;
-        if (prevThread != null) {
-            prevThread.interrupt();
-        }
+        });
     }
 
     private void handleIntent(Intent intent) {
@@ -394,41 +378,51 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
         }
         String scheme = data.getScheme();
         String path = data.getPath();
-        boolean isCustom = OAuthPkce.EXPECTED_SCHEME.equals(scheme);
-        boolean isReverse = scheme != null
-                && scheme.startsWith("com.googleusercontent.apps.")
+        String lowerScheme = scheme == null ? "" : scheme.toLowerCase(Locale.US);
+        boolean isCustom = OAuthPkce.EXPECTED_SCHEME.equals(lowerScheme)
+                && OAuthPkce.EXPECTED_PATH.equals(path);
+        boolean isReverse = lowerScheme.startsWith("com.googleusercontent.apps.")
                 && OAuthPkce.EXPECTED_PATH.equals(path);
         if (!isCustom && !isReverse) {
             return;
         }
         setIntent(new Intent(this, MainActivity.class));
+        if (!Config.hasActivePkceSession(this)) {
+            return;
+        }
         completeOAuthCallback(data.toString());
     }
 
     private void completeOAuthCallback(String uriStr) {
-        closeActiveLoopback();
-
         final String verifier = Config.pkceVerifier(this);
         final String expectedState = Config.pkceState(this);
         final String clientId = Config.pkceClientId(this);
         final String expectedRedirect = Config.pkceRedirectUri(this);
-        final String clientSecret = Config.customClientSecret(this);
+        final String clientSecret = Config.effectiveClientSecret(this);
+
+        if (!Config.hasActivePkceSession(this) || verifier.isEmpty() || clientId.isEmpty()) {
+            showOAuthBanner("OAuth 세션 정보가 만료되었습니다. 다시 시도하세요.", true);
+            return;
+        }
 
         final String code;
         try {
             code = OAuthPkce.extractAuthCode(uriStr, expectedState, expectedRedirect);
-        } catch (Exception e) {
-            Config.clearPkcePending(this);
-            showOAuthBanner("Google Drive 연결 실패: " + e.getMessage(), true);
+        } catch (SecurityException se) {
+            // Unauthenticated / mismatched CSRF callback: keep active PKCE session intact.
             return;
-        } finally {
+        } catch (IllegalArgumentException iae) {
+            // Malformed or unexpected redirect: keep active PKCE session intact.
+            return;
+        } catch (IllegalStateException ise) {
+            OAuthCoordinator.closeLoopback();
             Config.clearPkcePending(this);
+            showOAuthBanner("Google Drive 연결 실패: " + clipMsg(ise.getMessage()), true);
+            return;
         }
 
-        if (verifier.isEmpty() || clientId.isEmpty()) {
-            showOAuthBanner("OAuth 세션 정보가 만료되었습니다. 다시 시도하세요.", true);
-            return;
-        }
+        OAuthCoordinator.closeLoopback();
+        Config.clearPkcePending(this);
 
         showOAuthBanner("Google Drive 토큰 교환 중...", false);
         runInBackground(new Runnable() {
@@ -438,24 +432,29 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
                     OAuthPkce.TokenResult res = OAuthPkce.exchangeCode(
                             null, clientId, clientSecret, code, verifier, expectedRedirect);
                     String refreshToken = res.refreshToken;
-                    if (refreshToken == null || refreshToken.isEmpty()) {
-                        refreshToken = Config.driveRefreshToken(MainActivity.this);
-                    }
-                    if (refreshToken == null || refreshToken.isEmpty()) {
-                        throw new IllegalStateException(
-                                "refresh_token을 받지 못했습니다. Google 계정 권한 철회 후 다시 시도하세요.");
-                    }
                     String email = "";
                     try {
-                        DriveClient dc = new DriveClient(refreshToken, clientId, clientSecret);
-                        String aboutEmail = dc.getAboutEmail();
+                        String aboutEmail = DriveClient.fetchAboutEmailWithAccessToken(
+                                null, res.accessToken);
                         if (aboutEmail != null) {
                             email = aboutEmail;
                         }
                     } catch (Exception ignored) {
                         // Email lookup is best-effort.
                     }
+                    if (refreshToken == null || refreshToken.isEmpty()) {
+                        String existingEmail = Config.driveEmail(MainActivity.this);
+                        if (!email.isEmpty() && !existingEmail.isEmpty()
+                                && email.equalsIgnoreCase(existingEmail)) {
+                            refreshToken = Config.driveRefreshToken(MainActivity.this);
+                        }
+                    }
+                    if (refreshToken == null || refreshToken.isEmpty()) {
+                        throw new IllegalStateException(
+                                "refresh_token을 받지 못했습니다. Google 계정 권한 철회 후 다시 시도하세요.");
+                    }
                     Config.saveDriveConnection(MainActivity.this, refreshToken, email);
+                    SettingsTab.clearDrafts();
                     BridgeService.start(MainActivity.this);
                     SinkDispatcher.ensureDriveKitAsync(MainActivity.this);
                     SinkDispatcher.kickAll(MainActivity.this);
@@ -472,7 +471,7 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
                     runOnUiIfAlive(new Runnable() {
                         @Override
                         public void run() {
-                            showOAuthBanner("Drive 토큰 교환 오류: " + e.getMessage(), true);
+                            showOAuthBanner("Drive 토큰 교환 오류: " + clipMsg(e.getMessage()), true);
                         }
                     });
                 }
@@ -623,16 +622,24 @@ public final class MainActivity extends Activity implements SettingsTab.Host, Qu
             return;
         }
         oauthBanner.setVisibility(View.VISIBLE);
-        oauthBanner.setText(text);
+        oauthBanner.setText(clipMsg(text));
         oauthBanner.setBackground(UiKit.pillDrawable(
                 this, isError ? UiKit.COLOR_WARN_BG : UiKit.COLOR_PRIMARY_SOFT, 8));
         oauthBanner.setTextColor(isError ? UiKit.COLOR_WARN_FG : UiKit.COLOR_PRIMARY);
     }
 
+    private static String clipMsg(String s) {
+        if (s == null) {
+            return "";
+        }
+        String clean = s.replace('\r', ' ').replace('\n', ' ').trim();
+        return EventRules.clip(clean, MAX_USER_MSG_CHARS);
+    }
+
     @Override
     public void toast(String msg) {
         if (!isFinishing() && !isDestroyed()) {
-            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, clipMsg(msg), Toast.LENGTH_SHORT).show();
         }
     }
 }

@@ -23,19 +23,23 @@ src/io/github/nowwcastle/naru/
 │   ├── DriveClient.java     # Pure HttpURLConnection Google Drive v3 REST + resumable client
 │   ├── OAuthPkce.java       # S256 PKCE URL builder, redirect validator, secret-less token exchange
 │   └── WebhookClient.java   # Standard/Discord/Slack formatter, 2000-char split, 429 parser
-└── Android Runtime (API 29-36)
-    ├── Config.java          # MODE_PRIVATE prefs, variant check, lazy NARU_KEY init, SAF URI swap
-    ├── OutboxStore.java     # Single SQLite WAL outbox.db + O(1) overrides + LRU dedup
-    ├── StorageSink.java     # Sink abstraction (v2.0 Drive & Webhook; v1.1/v1.2 ready)
-    ├── GoogleDriveSink.java # drive.file Naru_Archive root, kit deploy, daily JSONL, 308 audio
-    ├── WebhookSink.java     # Opt-in masked digest poster with atomic batch cursor
-    ├── SinkDispatcher.java  # Independent executors, WakeLocks, AlarmManager wakeups
-    ├── NotiService.java     # NotificationListenerService + summary dedup + pre-upload drop
-    ├── SmsReceiver.java     # Multipart SMS receiver (declared ONLY in full manifest)
-    ├── SafAudioCollector.java # ACTION_OPEN_DOCUMENT_TREE collector (>=60s stable, >= since_ms)
-    ├── BridgeService.java   # Foreground service (specialUse guarded on API 34+)
-    ├── AlarmReceiver.java   # Boot / package-replace / scheduled retry wakeup
-    └── MainActivity.java    # 2-tab UI: 3-step onboarding + unclassified quick-fix
+├── Android Runtime (API 29-36)
+│   ├── Config.java          # MODE_PRIVATE prefs, variant check, lazy NARU_KEY init, SAF URI swap
+│   ├── OutboxStore.java     # Single SQLite WAL outbox.db + O(1) overrides + encrypted payload_json
+│   ├── StorageSink.java     # Sink abstraction (v2.0 Drive & Webhook; v1.1/v1.2 ready)
+│   ├── GoogleDriveSink.java # drive.file Naru_Archive root, kit deploy, daily JSONL, 308 audio
+│   ├── WebhookSink.java     # Opt-in masked digest poster with per-sub-batch cursor & 429 retry
+│   ├── SinkDispatcher.java  # Independent executors, WakeLocks, AlarmManager wakeups
+│   ├── NotiService.java     # NotificationListenerService + summary dedup + pre-upload drop
+│   ├── SmsReceiver.java     # Multipart SMS receiver (declared ONLY in full manifest)
+│   ├── SafAudioCollector.java # ACTION_OPEN_DOCUMENT_TREE collector (>=60s stable, >= since_ms)
+│   ├── BridgeService.java   # Foreground service (specialUse guarded on API 34+)
+│   ├── AlarmReceiver.java   # Boot / package-replace / scheduled retry wakeup
+│   ├── OAuthCoordinator.java # Process-scoped loopback socket receiver & best-effort revoke
+│   ├── UiKit.java           # Shared UI primitives, WindowInsets, 60s clipboard auto-clear
+│   ├── SettingsTab.java     # Tab 1: onboarding, OAuth controls, drafts, SAF, security, webhook
+│   ├── QuickFixTab.java     # Tab 2: unclassified 2-tier quick-fix cards & 7-tag chips
+│   └── MainActivity.java    # 2-tab host shell (configChanges, recents screenshot disabled API 33+)
 ```
 
 ### Dual Variant Isolation
@@ -66,7 +70,7 @@ src/io/github/nowwcastle/naru/
 ```
 
 ### Source Guards
-- **Notification Deduplication**: `NotiService` tracks recent child notification timestamps per `(pkg, groupKey)` in a bounded map (evicting entries `> 5 min`), suppresses `FLAG_GROUP_SUMMARY` events for `30s`, and ignores ongoing notifications and excluded packages.
+- **Notification Deduplication**: `NotiService` tracks recent child notification timestamps per `(pkg, groupKey)` in a bounded map (evicting entries `> 5 min`), suppresses `FLAG_GROUP_SUMMARY` events for `30s`, ignores ongoing notifications and excluded packages, and deduplicates messages in a 1024-entry LRU map before `upsertUnclassifiedGroup` / SQLite writes.
 - **Pre-Upload `ignore` Drop**: `EventRules.resolveTag` performs an `O(1)` lookup in `OutboxStore`'s `ConcurrentHashMap<String, String>` (`tag_overrides`) before inserting into `events`. Events resolved to `ignore` never touch SQLite or network sinks.
 - **SAF Audio Collection**: `SafAudioCollector` traverses a single persisted tree URI (`ACTION_OPEN_DOCUMENT_TREE` + `takePersistableUriPermission`), ignoring hidden/temp files, files modified before `audio_since_ms`, and files modified less than `60s` ago. When the user picks a new SAF folder, `Config` releases the previous persisted URI permission and resets `audio_since_ms`.
 
@@ -80,7 +84,7 @@ All persistent state resides in a single SQLite database in `WAL` mode:
 |---|---|---|
 | `events` | Immutable captured event queue | `seq` monotonic PK, `id` unique index, 512-entry LRU pre-check |
 | `sink_cursors` | Per-sink delivery progress | `last_seq` per `sink_id` (`"gdrive"`, `"webhook"`); enabling webhook initializes cursor to `MAX(seq)` so history is not replayed |
-| `day_files` | Remote daily JSONL state | Caches `file_id`, `cached_jsonl`, and `synced_seq` per `YYYY-MM-DD` |
+| `day_files` | Remote daily JSONL metadata | Tracks `file_id`, `created`, and `synced_seq` per `YYYY-MM-DD`; payload content is stored on disk in `files/day_cache/<dayKey>.jsonl` to avoid SQLite `CursorWindow` limits (`cached_jsonl = ''` in DB) |
 | `audio_uploads` | SAF recording state machine | `doc_uri` PK, `state` (`0=pending`, `1=done`), `staging_path`, `enc_size`, `session_uri`, backoff counters |
 | `unclassified_groups` | Tab 2 quick-fix inbox | Keyed by `pkg|channel_id|sender`; auto-pruned to last 48h and max 50 rows |
 | `tag_overrides` | On-device quick-fix rules | Mirrored in `ConcurrentHashMap` for `O(1)` classification on the notification thread |
@@ -121,18 +125,18 @@ All persistent state resides in a single SQLite database in `WAL` mode:
 
 ## 5. Sinks, PKCE Auth & Dispatcher
 
-### Serverless Google Drive PKCE (`OAuthPkce` + `GoogleDriveSink`)
-- Uses `https://www.googleapis.com/auth/drive.file` via system browser (`ACTION_VIEW`) and custom scheme redirect `io.github.nowwcastle.naru:/oauth2redirect`.
-- `MainActivity` stores `code_verifier` and CSRF `state` across the browser hop, validates both scheme/path and `state` on `onNewIntent`, clears pending state unconditionally, and exchanges the code without `client_secret`.
+### Serverless Google Drive PKCE (`OAuthPkce` + `OAuthCoordinator` + `GoogleDriveSink`)
+- Supports `REVERSE` (`com.googleusercontent.apps.<lowercase-prefix>:/oauth2redirect`), `CUSTOM` (`io.github.nowwcastle.naru:/oauth2redirect`), and `LOOPBACK` (`http://127.0.0.1:<port>/callback`) redirect modes under `https://www.googleapis.com/auth/drive.file`.
+- `OAuthCoordinator` holds the active `LoopbackReceiver` process-wide (surviving Activity rotation/recreation) with a bounded 16 KB header reader and CSRF `state` verification before closing the loop. Pending PKCE sessions expire after 10 minutes (`K_PKCE_STARTED_MS`), and unsolicited/mismatched `ACTION_VIEW` intents never clobber an active session.
+- `Config.disconnectDrive` revokes the old refresh token best-effort (`oauth2.googleapis.com/revoke`), clears `day_files`/`day_cache`, resets pending `audio_uploads.session_uri`/`file_id`, and resets `GoogleDriveSink` memory caches so account switches never cross-upload.
 - `GoogleDriveSink` resolves or creates `"Naru_Archive"` under `"root"`, deploys `drive_kit/` (`AGENTS.md`, `tools/naru_read.py`) idempotently on first connect, and writes:
   - `YYYY-MM/events/YYYY-MM-DD.jsonl`: Hydrates existing remote files via `findFile` + `downloadFile` (`?alt=media`) if missing locally, appends `seq > synced_seq` lines, and updates atomically.
   - `YYYY-MM/recordings/.../*.m4a.naru`: Stages encrypted blobs in internal `audio_staging/<sha256(doc_uri)>.naru`, records `staging_path` and `enc_size`, and verifies `staging_path.length() == enc_size` before resuming any `308` session URI (discarding `session_uri` and re-encrypting from offset `0` on mismatch). Deletes staging files immediately after completion.
 
 ### Optional Webhook Sink (`WebhookSink` + `WebhookClient`)
 - Default **OFF** with an explicit external-plaintext warning dialog.
-- Filters strictly by app (`pkg`) and primary `tag` checkboxes; filtered-out events advance `sink_cursors['webhook']` without network traffic.
-- `WebhookClient.formatBatches` packs/splits `Discord` (`{"content": ...}`) and `Slack` (`{"text": ...}`) payloads so every HTTP POST stays `<= 2,000` characters.
-- `sink_cursors['webhook']` advances only after **every** split chunk in a batch returns `2xx`. `429` responses parse both HTTP `Retry-After` and JSON `retry_after` fields into exponential/header backoff.
+- Filters strictly by app (`pkg`) and primary `tag` checkboxes (excluding `tag_feedback`, `audio_meta`, and `ignore`); filtered-out events advance `sink_cursors['webhook']` without network traffic.
+- `WebhookSink` decrypts `events.payload_json` in memory when `encryptText` is enabled, re-applies `Masker.maskBodyWithContext`, sends in sub-batches (10 events for Discord/Slack, full batch for Standard JSON), retries once in-place on `429` when `retryAfterMs <= 5s`, and advances `sink_cursors['webhook']` after **every** successful HTTP POST sub-batch.
 
 ### `SinkDispatcher` & Foreground Execution
 - Independent single-thread executors for `DRIVE_EVENTS` (45s debounce), `DRIVE_AUDIO` (SAF scan + 60s gate + upload), and `WEBHOOK` (5–10s digest), each backed by bounded `PARTIAL_WAKE_LOCK` acquisition and `AlarmManager` retry alarms.
@@ -157,7 +161,8 @@ All persistent state resides in a single SQLite database in `WAL` mode:
 
 - The phone never fetches or executes regex rules from Drive.
 - `naru_read.py add-rule` enforces a 256-character cap, static nested-quantifier / overlapping-alternation rejection, and adversarial probe timing checks before writing `rules/ai_rules.json.naru`.
-- `--retroactive` reclassifies local `.jsonl` archives while leaving `tag_feedback` events untouched and preserving original `id` and `ts_ms` (re-encrypting modified lines with fresh 12-byte nonces).
+- `--retroactive` reclassifies local `.jsonl` archives while leaving `tag_feedback` and `audio_meta` events untouched and preserving original `id` and `ts_ms` (re-encrypting modified lines with fresh 12-byte nonces).
+- **Local storage boundary**: `naru_prefs` (containing `NARU_KEY`, OAuth refresh token, optional `client_secret`, and webhook URL) relies on Android `MODE_PRIVATE` isolation and `allowBackup="false"`; rooted devices or physical forensic extraction are outside the unrooted OS sandbox threat model.
 
 ---
 

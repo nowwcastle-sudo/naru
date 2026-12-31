@@ -104,9 +104,21 @@ public final class SinkDispatcher {
         BridgeService.refresh(app);
     }
 
+    static void resetDriveCaches() {
+        DRIVE_SINK.resetMemoryCaches();
+    }
+
+    private static void resetBackoff(Lane lane) {
+        synchronized (lane.lock) {
+            lane.attempts = 0;
+            lane.notBeforeMs = 0L;
+        }
+    }
+
     public static void kickAll(Context c) {
         Context app = c.getApplicationContext();
         if (DRIVE_SINK.isEnabled(app)) {
+            resetBackoff(DRIVE_EVENTS_LANE);
             scheduleLane(app, DRIVE_EVENTS_LANE, 0L, new Runnable() {
                 @Override
                 public void run() {
@@ -114,6 +126,7 @@ public final class SinkDispatcher {
                 }
             });
             if (Config.audioEnabled(app)) {
+                resetBackoff(DRIVE_AUDIO_LANE);
                 scheduleLane(app, DRIVE_AUDIO_LANE, 0L, new Runnable() {
                     @Override
                     public void run() {
@@ -123,6 +136,7 @@ public final class SinkDispatcher {
             }
         }
         if (WEBHOOK_SINK.isEnabled(app)) {
+            resetBackoff(WEBHOOK_LANE);
             scheduleLane(app, WEBHOOK_LANE, 0L, new Runnable() {
                 @Override
                 public void run() {
@@ -136,6 +150,7 @@ public final class SinkDispatcher {
     public static void kickAudio(Context c) {
         Context app = c.getApplicationContext();
         if (DRIVE_SINK.isEnabled(app) && Config.audioEnabled(app)) {
+            resetBackoff(DRIVE_AUDIO_LANE);
             scheduleLane(app, DRIVE_AUDIO_LANE, 0L, new Runnable() {
                 @Override
                 public void run() {
@@ -151,6 +166,7 @@ public final class SinkDispatcher {
         if (!DRIVE_SINK.isEnabled(app)) {
             return;
         }
+        resetBackoff(DRIVE_EVENTS_LANE);
         scheduleLane(app, DRIVE_EVENTS_LANE, 0L, new Runnable() {
             @Override
             public void run() {
@@ -241,6 +257,7 @@ public final class SinkDispatcher {
                         lane.pendingReschedule = false;
                         lane.pendingDelayMs = Long.MAX_VALUE;
                         lane.pendingTask = null;
+                        cancelAlarm(c, lane);
                         wl = acquireWakeLock(c, lane);
                     }
                     try {
@@ -370,8 +387,12 @@ public final class SinkDispatcher {
                 nextWake = scanResult.nextStableAtMs;
             }
             long nextPending = db.nextPendingAudioTimeMs();
-            if (nextPending > now && nextPending < nextWake) {
-                nextWake = nextPending;
+            if (nextPending > 0L) {
+                if (nextPending <= now) {
+                    nextWake = now + 1_000L;
+                } else if (nextPending < nextWake) {
+                    nextWake = nextPending;
+                }
             }
             setAlarm(c, DRIVE_AUDIO_LANE, nextWake);
         } catch (DriveException e) {

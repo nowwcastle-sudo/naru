@@ -312,6 +312,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
             return false;
         }
 
+        tsMs = EventRules.timestamp(tsMs, System.currentTimeMillis());
         ZoneId zone = ZoneId.systemDefault();
         String isoTime = EventRules.isoTime(tsMs, zone);
         String dayKey = EventRules.dayKey(tsMs, zone);

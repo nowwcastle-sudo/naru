@@ -21,6 +21,7 @@ public final class EventRulesTest {
         testMessageExtractionAndDedup();
         testShouldDrop();
         testIsoTimeDayKeyAndClip();
+        testTimestampNormalization();
         testRetryDelayAndRetryAfter();
         testCanonicalIdentities();
         testDriveRulesHelpers();
@@ -201,6 +202,29 @@ public final class EventRulesTest {
         // Surrogate pair boundary must not split high/low surrogate
         String emojiClipped = EventRules.clip("a\uD83D\uDE00b", 2);
         assert "a".equals(emojiClipped) : "expected 'a' without orphan high surrogate, got " + emojiClipped;
+    }
+
+    private static void testTimestampNormalization() {
+        long fallback = 1798700000000L;
+        long ms = 1798689900000L; // 2026-12-31T04:05:00Z / 13:05 KST
+        assert EventRules.timestamp(ms, fallback) == ms : "ms unchanged";
+
+        // Microseconds -> ms (reproduces and fixes +58968-03-15 bug)
+        long fromMicros = EventRules.timestamp(ms * 1_000L, fallback);
+        assert fromMicros == ms : "micros -> ms: " + fromMicros;
+        assert "2026-12-31".equals(EventRules.dayKey(fromMicros, ZoneId.of("Asia/Seoul"))) : "expected 2026-12-31";
+
+        // Nanoseconds -> ms
+        assert EventRules.timestamp(ms * 1_000_000L, fallback) == ms : "nanos -> ms";
+        // Seconds -> ms
+        assert EventRules.timestamp(ms / 1_000L, fallback) == ms : "secs -> ms";
+
+        // Out-of-range values fall back safely
+        assert EventRules.timestamp(0L, fallback) == fallback : "zero -> fallback";
+        assert EventRules.timestamp(-1L, fallback) == fallback : "negative -> fallback";
+        assert EventRules.timestamp(500_000L, fallback) == fallback : "small -> fallback";
+        assert EventRules.timestamp(Long.MAX_VALUE, fallback) == fallback : "max -> fallback";
+        assert EventRules.timestamp(5_000_000_000_000L, fallback) == fallback : "post-2100 ms -> fallback";
     }
 
     private static void testRetryDelayAndRetryAfter() {

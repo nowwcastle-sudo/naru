@@ -41,6 +41,7 @@ public final class EventRules {
     public static final long OFFLINE_RETRY_MAX_MS = 5L * 60_000L;
 
     public static final long YEAR_2000_MS = 946_684_800_000L;
+    public static final long YEAR_2100_MS = 4_102_444_800_000L;
 
     public static final Set<String> DEFAULT_EXCLUDED_PACKAGES = Collections.unmodifiableSet(
             new LinkedHashSet<String>(Arrays.asList(
@@ -148,7 +149,25 @@ public final class EventRules {
     }
 
     public static long timestamp(long value, long fallback) {
-        return value >= YEAR_2000_MS ? value : fallback;
+        if (value >= YEAR_2000_MS && value < YEAR_2100_MS) {
+            return value;
+        }
+        if (value > 0L) {
+            long fromMicros = value / 1_000L;
+            if (fromMicros >= YEAR_2000_MS && fromMicros < YEAR_2100_MS) {
+                return fromMicros;
+            }
+            long fromNanos = value / 1_000_000L;
+            if (fromNanos >= YEAR_2000_MS && fromNanos < YEAR_2100_MS) {
+                return fromNanos;
+            }
+            long year2000Sec = YEAR_2000_MS / 1_000L;
+            long year2100Sec = YEAR_2100_MS / 1_000L;
+            if (value >= year2000Sec && value < year2100Sec) {
+                return value * 1_000L;
+            }
+        }
+        return fallback;
     }
 
     public static String groupKey(String pkg, String channelId, String sender) {

@@ -1,6 +1,5 @@
 package io.github.nowwcastle.naru;
 
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -11,11 +10,13 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.text.TextUtils;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -23,6 +24,7 @@ import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -38,26 +40,22 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Shared programmatic UI primitives, theme colors, and API 29-36 WindowInsets helper.
+ * Shared tactile UI primitives backed by NaruTheme, NaruIcons, and NaruMotion.
+ * Keeps full API 29-36 compatibility and zero external dependencies.
  */
 final class UiKit {
 
-    static final int COLOR_BG = Color.parseColor("#F5F6F8");
-    static final int COLOR_CARD = Color.WHITE;
-    static final int COLOR_PRIMARY = Color.parseColor("#1D4ED8");
-    static final int COLOR_PRIMARY_SOFT = Color.parseColor("#EFF6FF");
-    static final int COLOR_WARN_BG = Color.parseColor("#FEF3C7");
-    static final int COLOR_WARN_FG = Color.parseColor("#92400E");
-    static final int COLOR_OK = Color.parseColor("#15803D");
-    static final int COLOR_MUTED = Color.parseColor("#6B7280");
-    static final int COLOR_TEXT = Color.parseColor("#111827");
-    static final int COLOR_BORDER = Color.parseColor("#E5E7EB");
+    interface BoolCallback {
+        void onChanged(boolean expanded);
+    }
+
+    private static final LruCache<String, String> APP_LABEL_CACHE =
+            new LruCache<String, String>(256);
 
     private UiKit() {}
 
     static int dp(Context c, int val) {
-        return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, val, c.getResources().getDisplayMetrics()));
+        return NaruTheme.dp(c, val);
     }
 
     @SuppressWarnings("deprecation")
@@ -71,7 +69,8 @@ final class UiKit {
                 if (Build.VERSION.SDK_INT >= 30) {
                     Insets sys = insets.getInsets(
                             WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                    v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+                    Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                    v.setPadding(sys.left, sys.top, sys.right, Math.max(sys.bottom, ime.bottom));
                     return WindowInsets.CONSUMED;
                 }
                 v.setPadding(
@@ -84,94 +83,112 @@ final class UiKit {
         });
     }
 
-    static GradientDrawable pillDrawable(Context c, int color, int radiusDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(dp(c, radiusDp));
-        return d;
-    }
-
-    static GradientDrawable pillOutlineDrawable(Context c, int bgColor, int strokeColor, int radiusDp) {
-        GradientDrawable d = pillDrawable(c, bgColor, radiusDp);
-        d.setStroke(dp(c, 1), strokeColor);
-        return d;
-    }
-
-    static void styleTabButton(Context c, Button b, boolean selected) {
-        if (selected) {
-            b.setBackground(pillDrawable(c, COLOR_PRIMARY, 10));
-            b.setTextColor(Color.WHITE);
-            b.setTypeface(null, Typeface.BOLD);
-        } else {
-            b.setBackground(pillDrawable(c, COLOR_BG, 10));
-            b.setTextColor(COLOR_TEXT);
-            b.setTypeface(null, Typeface.NORMAL);
-        }
-        b.setPadding(dp(c, 10), dp(c, 8), dp(c, 10), dp(c, 8));
-    }
-
     static LinearLayout makeCard(Context c, LinearLayout parent) {
-        LinearLayout card = new LinearLayout(c);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pillDrawable(c, COLOR_CARD, 12));
-        card.setPadding(dp(c, 14), dp(c, 12), dp(c, 14), dp(c, 12));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(c, 10);
-        parent.addView(card, lp);
-        return card;
+        return NaruTheme.of(c).addDoubleBezelCard(c, parent, 12);
     }
 
     static void addCardTitle(Context c, LinearLayout card, String text) {
-        TextView tv = new TextView(c);
-        tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        tv.setTypeface(null, Typeface.BOLD);
-        tv.setTextColor(COLOR_TEXT);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(c, 8);
-        card.addView(tv, lp);
+        NaruTheme.of(c).addInstrumentHeader(c, card, text, null);
     }
 
+    static void addCardTitle(Context c, LinearLayout card, String text, Drawable trailingIcon) {
+        NaruTheme.of(c).addInstrumentHeader(c, card, text, trailingIcon);
+    }
+
+    /**
+     * In-place collapsible instrument drawer: smoothly rotates chevron and toggles
+     * body visibility without tearing down the tab tree.
+     */
     static LinearLayout addCollapsibleHeader(
             Context c,
             LinearLayout card,
-            String title,
-            boolean expanded,
-            final Runnable onToggle) {
-        LinearLayout hdr = new LinearLayout(c);
+            final String title,
+            Drawable leadingIcon,
+            String statusBadge,
+            boolean statusActive,
+            boolean initialExpanded,
+            final BoolCallback onToggle) {
+        final NaruTheme t = NaruTheme.of(c);
+        final boolean[] state = new boolean[]{initialExpanded};
+
+        final LinearLayout hdr = new LinearLayout(c);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
-        hdr.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                onToggle.run();
-            }
-        });
+        hdr.setMinimumHeight(dp(c, 48));
+        hdr.setClickable(true);
+        hdr.setFocusable(true);
+        hdr.setContentDescription(title + (initialExpanded ? ", 접기" : ", 펼치기"));
+
+        if (leadingIcon != null) {
+            ImageView lead = new ImageView(c);
+            lead.setImageDrawable(leadingIcon);
+            lead.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(c, 18), dp(c, 18));
+            lLp.rightMargin = dp(c, 10);
+            hdr.addView(lead, lLp);
+        }
 
         TextView titleTv = new TextView(c);
         titleTv.setText(title);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         titleTv.setTypeface(null, Typeface.BOLD);
-        titleTv.setTextColor(COLOR_TEXT);
+        titleTv.setLetterSpacing(-0.01f);
+        titleTv.setTextColor(t.text);
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
         hdr.addView(titleTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView arrow = new TextView(c);
-        arrow.setText(expanded ? "접기 ▲" : "펼치기 ▼");
-        arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        arrow.setTextColor(COLOR_PRIMARY);
-        hdr.addView(arrow);
+        if (statusBadge != null && !statusBadge.isEmpty()) {
+            TextView badge = t.makeMonoBadge(
+                    c,
+                    statusBadge,
+                    statusActive ? t.accentSoft : t.well,
+                    statusActive ? t.accent : t.textMuted,
+                    statusActive ? t.strokeStrong : t.stroke);
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            bLp.leftMargin = dp(c, 8);
+            bLp.rightMargin = dp(c, 8);
+            hdr.addView(badge, bLp);
+        }
+
+        final ImageView chevron = new ImageView(c);
+        chevron.setImageDrawable(NaruIcons.icon(c, NaruIcons.CHEVRON_DOWN, t.textSecondary));
+        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        chevron.setRotation(initialExpanded ? 180f : 0f);
+        hdr.addView(chevron, new LinearLayout.LayoutParams(dp(c, 18), dp(c, 18)));
         card.addView(hdr);
 
-        LinearLayout body = new LinearLayout(c);
+        final View sep = new View(c);
+        sep.setBackgroundColor(t.stroke);
+        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(c, 1));
+        sepLp.topMargin = dp(c, 6);
+        sepLp.bottomMargin = dp(c, 10);
+        sep.setVisibility(initialExpanded ? View.VISIBLE : View.GONE);
+        card.addView(sep, sepLp);
+
+        final LinearLayout body = new LinearLayout(c);
         body.setOrientation(LinearLayout.VERTICAL);
-        if (expanded) {
-            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            bLp.topMargin = dp(c, 10);
-            card.addView(body, bLp);
-        }
+        body.setVisibility(initialExpanded ? View.VISIBLE : View.GONE);
+        card.addView(body, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        hdr.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean next = !state[0];
+                state[0] = next;
+                sep.setVisibility(next ? View.VISIBLE : View.GONE);
+                body.setVisibility(next ? View.VISIBLE : View.GONE);
+                hdr.setContentDescription(title + (next ? ", 접기" : ", 펼치기"));
+                NaruMotion.rotateChevron(chevron, next);
+                if (onToggle != null) {
+                    onToggle.onChanged(next);
+                }
+            }
+        });
+        NaruMotion.attachPressFeedback(hdr);
         return body;
     }
 
@@ -183,9 +200,11 @@ final class UiKit {
             boolean ok,
             String buttonLabel,
             View.OnClickListener listener) {
-        LinearLayout row = new LinearLayout(c);
+        NaruTheme t = NaruTheme.of(c);
+        LinearLayout row = t.makeWell(c, 12, 8);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(c, 56));
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rLp.bottomMargin = dp(c, 8);
@@ -195,21 +214,26 @@ final class UiKit {
 
         TextView tvLabel = new TextView(c);
         tvLabel.setText(label);
-        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        tvLabel.setTextColor(COLOR_TEXT);
+        tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tvLabel.setTypeface(null, Typeface.BOLD);
+        tvLabel.setTextColor(t.text);
         left.addView(tvLabel);
 
         TextView tvStatus = new TextView(c);
         tvStatus.setText(statusText);
-        tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tvStatus.setTextColor(ok ? COLOR_OK : COLOR_WARN_FG);
+        tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tvStatus.setTextColor(ok ? t.accent : t.warn);
         left.addView(tvStatus);
 
         row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button btn = makeActionButton(c, buttonLabel, !ok);
-        btn.setOnClickListener(listener);
-        row.addView(btn);
+        Button btn = makeCompactPillButton(c, buttonLabel, !ok);
+        btn.setOnClickListener(NaruMotion.wrapWithCommitHaptic(listener, !ok));
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bLp.leftMargin = dp(c, 8);
+        row.addView(btn, bLp);
+
         card.addView(row, rLp);
     }
 
@@ -220,89 +244,176 @@ final class UiKit {
             boolean checked,
             boolean enabled,
             CompoundButton.OnCheckedChangeListener listener) {
-        Switch sw = new Switch(c);
+        NaruTheme t = NaruTheme.of(c);
+        LinearLayout wrap = t.makeWell(c, 12, 4);
+        wrap.setOrientation(LinearLayout.HORIZONTAL);
+        wrap.setGravity(Gravity.CENTER_VERTICAL);
+        wrap.setMinimumHeight(dp(c, 52));
+
+        Switch sw = new Switch(NaruTheme.themedContext(c));
         sw.setText(label);
-        sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sw.setTextColor(enabled ? COLOR_TEXT : COLOR_MUTED);
+        sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        sw.setTextColor(enabled ? t.text : t.textMuted);
         sw.setChecked(checked);
         sw.setEnabled(enabled);
+        sw.setMinimumHeight(dp(c, 48));
+        sw.setMinHeight(dp(c, 48));
+        t.styleSwitch(sw);
         sw.setOnCheckedChangeListener(listener);
+        wrap.addView(sw, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(c, 4);
-        lp.bottomMargin = dp(c, 4);
-        parent.addView(sw, lp);
+        lp.bottomMargin = dp(c, 6);
+        parent.addView(wrap, lp);
     }
 
     static void addWarningBanner(Context c, LinearLayout parent, String text) {
+        NaruTheme t = NaruTheme.of(c);
+        LinearLayout box = new LinearLayout(c);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setBackground(NaruTheme.stroked(c, t.warnSoft, t.warnStroke, 12, 1));
+        box.setPadding(dp(c, 12), dp(c, 10), dp(c, 12), dp(c, 10));
+
+        ImageView iv = new ImageView(c);
+        iv.setImageDrawable(NaruIcons.icon(c, NaruIcons.WARN, t.warn));
+        iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(c, 16), dp(c, 16));
+        iLp.rightMargin = dp(c, 8);
+        box.addView(iv, iLp);
+
         TextView tv = new TextView(c);
         tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setTextColor(COLOR_WARN_FG);
-        tv.setBackground(pillDrawable(c, COLOR_WARN_BG, 8));
-        tv.setPadding(dp(c, 10), dp(c, 8), dp(c, 10), dp(c, 8));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tv.setTextColor(t.warn);
+        tv.setLineSpacing(0f, 1.25f);
+        box.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(c, 4);
         lp.bottomMargin = dp(c, 8);
-        parent.addView(tv, lp);
+        parent.addView(box, lp);
     }
 
     static TextView makeSmallLabel(Context c, String text) {
+        NaruTheme t = NaruTheme.of(c);
         TextView tv = new TextView(c);
         tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setTextColor(COLOR_MUTED);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tv.setTextColor(t.textMuted);
+        tv.setLineSpacing(0f, 1.25f);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(c, 6);
-        lp.bottomMargin = dp(c, 2);
+        lp.bottomMargin = dp(c, 4);
         tv.setLayoutParams(lp);
         return tv;
     }
 
     static Button makeActionButton(Context c, String text, boolean primary) {
+        return makeActionButton(c, text, primary, false, 14);
+    }
+
+    static Button makeActionButton(Context c, String text, boolean primary, boolean danger) {
+        return makeActionButton(c, text, primary, danger, 14);
+    }
+
+    static Button makeActionButton(
+            Context c, String text, boolean primary, boolean danger, int padHDp) {
+        NaruTheme t = NaruTheme.of(c);
         Button b = new Button(c);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        b.setBackground(pillDrawable(c, primary ? COLOR_PRIMARY : COLOR_BG, 8));
-        b.setTextColor(primary ? Color.WHITE : COLOR_TEXT);
-        b.setPadding(dp(c, 12), dp(c, 6), dp(c, 12), dp(c, 6));
-        b.setMinimumHeight(dp(c, 36));
+        b.setSingleLine(true);
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        b.setTypeface(null, Typeface.BOLD);
+        int bgColor = danger ? t.dangerSoft : (primary ? t.accent : t.elevated);
+        int fgColor = danger ? t.danger : (primary ? t.onAccent : t.text);
+        int borderColor = danger ? t.dangerStroke : (primary ? 0 : t.stroke);
+        b.setBackground(NaruTheme.pill(c, bgColor, borderColor));
+        b.setTextColor(fgColor);
+        b.setPadding(dp(c, padHDp), dp(c, 8), dp(c, padHDp), dp(c, 8));
+        b.setMinimumHeight(dp(c, 48));
+        b.setMinHeight(dp(c, 48));
+        NaruMotion.attachPressFeedback(b);
         return b;
     }
 
-    static Button makeChipButton(Context c, String text, boolean danger) {
+    static Button makeCompactPillButton(Context c, String text, boolean primary) {
+        NaruTheme t = NaruTheme.of(c);
         Button b = new Button(c);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        b.setBackground(pillDrawable(c, danger ? COLOR_WARN_BG : COLOR_PRIMARY_SOFT, 14));
-        b.setTextColor(danger ? COLOR_WARN_FG : COLOR_PRIMARY);
-        b.setPadding(dp(c, 8), dp(c, 4), dp(c, 8), dp(c, 4));
-        b.setMinimumHeight(dp(c, 34));
+        b.setSingleLine(true);
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setBackground(NaruTheme.pill(
+                c, primary ? t.accent : t.elevated, primary ? 0 : t.stroke));
+        b.setTextColor(primary ? t.onAccent : t.text);
+        b.setPadding(dp(c, 14), dp(c, 6), dp(c, 14), dp(c, 6));
+        b.setMinimumHeight(dp(c, 48));
+        b.setMinHeight(dp(c, 48));
+        b.setMinWidth(dp(c, 48));
+        NaruMotion.attachPressFeedback(b);
         return b;
     }
 
-    static void styleScopeButton(Context c, Button b, boolean selected) {
+    static void styleScopeSegment(Context c, Button b, boolean selected) {
+        NaruTheme t = NaruTheme.of(c);
         b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        b.setPadding(dp(c, 8), dp(c, 5), dp(c, 8), dp(c, 5));
-        b.setMinimumHeight(dp(c, 32));
+        b.setSingleLine(true);
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        b.setPadding(dp(c, 10), dp(c, 8), dp(c, 10), dp(c, 8));
+        b.setMinimumHeight(dp(c, 48));
+        b.setMinHeight(dp(c, 48));
+        b.setSelected(selected);
+        b.setStateListAnimator(null);
         if (selected) {
-            b.setBackground(pillOutlineDrawable(c, COLOR_PRIMARY_SOFT, COLOR_PRIMARY, 8));
-            b.setTextColor(COLOR_PRIMARY);
+            b.setBackground(NaruTheme.pill(c, t.elevated, t.strokeStrong));
+            b.setTextColor(t.text);
             b.setTypeface(null, Typeface.BOLD);
         } else {
-            b.setBackground(pillOutlineDrawable(c, COLOR_BG, COLOR_BORDER, 8));
-            b.setTextColor(COLOR_MUTED);
+            b.setBackground(NaruTheme.pill(c, Color.TRANSPARENT, 0));
+            b.setTextColor(t.textMuted);
             b.setTypeface(null, Typeface.NORMAL);
+        }
+    }
+
+    static void styleSegmentedTab(
+            Context c, LinearLayout tabWrap, TextView label, TextView badge, boolean selected) {
+        NaruTheme t = NaruTheme.of(c);
+        tabWrap.setSelected(selected);
+        if (selected) {
+            tabWrap.setBackground(NaruTheme.pill(c, t.elevated, t.strokeStrong));
+            label.setTextColor(t.text);
+            label.setTypeface(null, Typeface.BOLD);
+        } else {
+            tabWrap.setBackground(NaruTheme.pill(c, Color.TRANSPARENT, 0));
+            label.setTextColor(t.textMuted);
+            label.setTypeface(null, Typeface.NORMAL);
+        }
+        if (badge != null) {
+            badge.setBackground(NaruTheme.pill(c, selected ? t.accent : t.accentSoft, 0));
+            badge.setTextColor(selected ? t.onAccent : t.accent);
         }
     }
 
     @SuppressWarnings("deprecation")
     static String resolveAppLabel(Context c, String pkg) {
+        if (pkg == null || pkg.isEmpty()) {
+            return "";
+        }
+        String cached = APP_LABEL_CACHE.get(pkg);
+        if (cached != null) {
+            return cached;
+        }
         try {
             PackageManager pm = c.getPackageManager();
             ApplicationInfo ai = Build.VERSION.SDK_INT >= 33
@@ -310,19 +421,33 @@ final class UiKit {
                     : pm.getApplicationInfo(pkg, 0);
             CharSequence cs = pm.getApplicationLabel(ai);
             if (cs != null && cs.length() > 0) {
-                return cs.toString();
+                String label = cs.toString();
+                APP_LABEL_CACHE.put(pkg, label);
+                return label;
             }
         } catch (Exception ignored) {
-            // Fall back to package name.
+            // Cache miss below so uninstalled apps do not trigger repeated IPC.
         }
+        APP_LABEL_CACHE.put(pkg, pkg);
         return pkg;
+    }
+
+    static Drawable resolveAppIcon(Context c, String pkg) {
+        if (pkg == null || pkg.isEmpty()) {
+            return null;
+        }
+        try {
+            return c.getPackageManager().getApplicationIcon(pkg);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     static String maskKeyDisplay(String key) {
         if (key == null || key.length() < 16) {
             return "(미생성)";
         }
-        return key.substring(0, 10) + "••••••••••" + key.substring(key.length() - 6);
+        return key.substring(0, 10) + "••••••••" + key.substring(key.length() - 6);
     }
 
     static String shortenId(String id) {
@@ -337,6 +462,13 @@ final class UiKit {
             return "-";
         }
         return new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(new Date(tsMs));
+    }
+
+    static String formatShortTime(long tsMs) {
+        if (tsMs <= 0L) {
+            return "-";
+        }
+        return new SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(new Date(tsMs));
     }
 
     static final class AppEntry {
@@ -394,7 +526,7 @@ final class UiKit {
             labels[i] = entry.label + " (" + entry.pkg + ")";
             checked[i] = current.contains(entry.pkg);
         }
-        new AlertDialog.Builder(c)
+        NaruTheme.newAlertDialog(c)
                 .setTitle(forExcluded ? "제외 앱 선택" : "웹훅 허용 앱 선택 (비우면 전체)")
                 .setMultiChoiceItems(labels, checked, new DialogInterface.OnMultiChoiceClickListener() {
                     @Override
@@ -425,92 +557,277 @@ final class UiKit {
 
     static final class ShellViews {
         final LinearLayout root;
-        final Button tab1Btn;
-        final Button tab2Btn;
-        final TextView oauthBanner;
+        final LinearLayout tab1Wrap;
+        final TextView tab1Label;
+        final LinearLayout tab2Wrap;
+        final TextView tab2Label;
+        final TextView tab2Badge;
+        final LinearLayout oauthBannerWrap;
+        final TextView oauthBannerText;
+        final FrameLayout pinnedHeader;
         final FrameLayout contentContainer;
 
-        ShellViews(LinearLayout root, Button tab1Btn, Button tab2Btn, TextView oauthBanner, FrameLayout contentContainer) {
+        ShellViews(
+                LinearLayout root,
+                LinearLayout tab1Wrap,
+                TextView tab1Label,
+                LinearLayout tab2Wrap,
+                TextView tab2Label,
+                TextView tab2Badge,
+                LinearLayout oauthBannerWrap,
+                TextView oauthBannerText,
+                FrameLayout pinnedHeader,
+                FrameLayout contentContainer) {
             this.root = root;
-            this.tab1Btn = tab1Btn;
-            this.tab2Btn = tab2Btn;
-            this.oauthBanner = oauthBanner;
+            this.tab1Wrap = tab1Wrap;
+            this.tab1Label = tab1Label;
+            this.tab2Wrap = tab2Wrap;
+            this.tab2Label = tab2Label;
+            this.tab2Badge = tab2Badge;
+            this.oauthBannerWrap = oauthBannerWrap;
+            this.oauthBannerText = oauthBannerText;
+            this.pinnedHeader = pinnedHeader;
             this.contentContainer = contentContainer;
         }
     }
 
-    static ShellViews buildShell(Context c, View.OnClickListener onTab1, View.OnClickListener onTab2) {
+    static ShellViews buildShell(
+            Context c,
+            View.OnClickListener onTab1,
+            View.OnClickListener onTab2,
+            View.OnClickListener onToggleTheme,
+            View.OnClickListener onDismissBanner) {
+        NaruTheme t = NaruTheme.of(c);
         LinearLayout root = new LinearLayout(c);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(COLOR_BG);
+        root.setBackgroundColor(t.bg);
         applyEdgeToEdgeInsets(root);
 
         LinearLayout header = new LinearLayout(c);
         header.setOrientation(LinearLayout.VERTICAL);
-        header.setBackgroundColor(COLOR_CARD);
-        header.setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 10));
+        header.setBackgroundColor(t.bg);
+        header.setPadding(dp(c, 16), dp(c, 12), dp(c, 16), dp(c, 8));
 
         LinearLayout titleRow = new LinearLayout(c);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
 
+        ImageView mark = new ImageView(c);
+        mark.setImageDrawable(NaruIcons.icon(c, NaruIcons.BRAND, t.accent, 2.0f));
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        mark.setBackground(NaruTheme.stroked(c, t.tray, t.stroke, 10, 1));
+        int mPad = dp(c, 7);
+        mark.setPadding(mPad, mPad, mPad, mPad);
+        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(dp(c, 36), dp(c, 36));
+        mLp.rightMargin = dp(c, 10);
+        titleRow.addView(mark, mLp);
+
         TextView title = new TextView(c);
         title.setText(R.string.app_name);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         title.setTypeface(null, Typeface.BOLD);
-        title.setTextColor(COLOR_TEXT);
-        titleRow.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        title.setLetterSpacing(-0.025f);
+        title.setTextColor(t.text);
+        LinearLayout.LayoutParams tiLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tiLp.rightMargin = dp(c, 8);
+        titleRow.addView(title, tiLp);
 
-        TextView badge = new TextView(c);
-        badge.setText(Config.isFullVariant(c) ? "v2.0 FULL" : "v2.0 CORE");
-        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        badge.setTypeface(null, Typeface.BOLD);
-        badge.setTextColor(COLOR_PRIMARY);
-        badge.setBackground(pillDrawable(c, COLOR_PRIMARY_SOFT, 12));
-        badge.setPadding(dp(c, 10), dp(c, 4), dp(c, 10), dp(c, 4));
+        TextView badge = t.makeMonoBadge(
+                c,
+                Config.isFullVariant(c) ? "v2.0 FULL" : "v2.0 CORE",
+                t.accentSoft,
+                t.accent,
+                t.strokeStrong);
         titleRow.addView(badge);
+
+        View spacer = new View(c);
+        titleRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        // 48x48dp touch target for theme toggle
+        FrameLayout themeBtn = new FrameLayout(c);
+        themeBtn.setBackground(NaruTheme.pill(c, t.tray, t.stroke));
+        themeBtn.setClickable(true);
+        themeBtn.setFocusable(true);
+        themeBtn.setContentDescription(t.dark ? "라이트 모드로 전환" : "다크 모드로 전환");
+        ImageView themeIcon = new ImageView(c);
+        themeIcon.setImageDrawable(NaruIcons.icon(
+                c, t.dark ? NaruIcons.SUN : NaruIcons.MOON, t.textSecondary));
+        themeIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        themeBtn.addView(themeIcon, new FrameLayout.LayoutParams(
+                dp(c, 18), dp(c, 18), Gravity.CENTER));
+        themeBtn.setOnClickListener(onToggleTheme);
+        NaruMotion.attachPressFeedback(themeBtn);
+        titleRow.addView(themeBtn, new LinearLayout.LayoutParams(dp(c, 48), dp(c, 48)));
+
         header.addView(titleRow);
 
-        TextView oauthBanner = new TextView(c);
-        oauthBanner.setVisibility(View.GONE);
-        oauthBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        oauthBanner.setPadding(dp(c, 10), dp(c, 8), dp(c, 10), dp(c, 8));
-        oauthBanner.setBackground(pillDrawable(c, COLOR_PRIMARY_SOFT, 8));
+        // Dismissible OAuth status banner with TalkBack polite live region
+        LinearLayout oauthBannerWrap = new LinearLayout(c);
+        oauthBannerWrap.setOrientation(LinearLayout.HORIZONTAL);
+        oauthBannerWrap.setGravity(Gravity.CENTER_VERTICAL);
+        oauthBannerWrap.setVisibility(View.GONE);
+        oauthBannerWrap.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        oauthBannerWrap.setBackground(NaruTheme.stroked(c, t.accentSoft, t.strokeStrong, 12, 1));
+        oauthBannerWrap.setPadding(dp(c, 12), dp(c, 4), dp(c, 4), dp(c, 4));
+
+        TextView oauthBannerText = new TextView(c);
+        oauthBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        oauthBannerText.setTextColor(t.accent);
+        oauthBannerWrap.addView(
+                oauthBannerText,
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        FrameLayout dismissBtn = new FrameLayout(c);
+        dismissBtn.setClickable(true);
+        dismissBtn.setFocusable(true);
+        dismissBtn.setContentDescription("알림 배너 닫기");
+        ImageView dismissIv = new ImageView(c);
+        dismissIv.setImageDrawable(NaruIcons.icon(c, NaruIcons.CLOSE, t.textSecondary));
+        dismissIv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        dismissBtn.addView(dismissIv, new FrameLayout.LayoutParams(
+                dp(c, 16), dp(c, 16), Gravity.CENTER));
+        dismissBtn.setOnClickListener(onDismissBanner);
+        NaruMotion.attachPressFeedback(dismissBtn);
+        oauthBannerWrap.addView(dismissBtn, new LinearLayout.LayoutParams(dp(c, 48), dp(c, 48)));
+
         LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         bannerLp.topMargin = dp(c, 8);
-        header.addView(oauthBanner, bannerLp);
+        header.addView(oauthBannerWrap, bannerLp);
 
-        LinearLayout tabBar = new LinearLayout(c);
-        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        // Floating Double-Bezel segmented tab switcher (48dp height, 8dp gap)
+        LinearLayout tabTray = new LinearLayout(c);
+        tabTray.setOrientation(LinearLayout.HORIZONTAL);
+        tabTray.setBackground(NaruTheme.pill(c, t.tray, t.stroke));
+        int tabPad = dp(c, 4);
+        tabTray.setPadding(tabPad, tabPad, tabPad, tabPad);
+
+        LinearLayout tab1Wrap = new LinearLayout(c);
+        tab1Wrap.setOrientation(LinearLayout.HORIZONTAL);
+        tab1Wrap.setGravity(Gravity.CENTER);
+        tab1Wrap.setMinimumHeight(dp(c, 48));
+        tab1Wrap.setClickable(true);
+        tab1Wrap.setFocusable(true);
+        tab1Wrap.setPadding(dp(c, 10), dp(c, 6), dp(c, 10), dp(c, 6));
+        tab1Wrap.setOnClickListener(onTab1);
+        TextView tab1Label = new TextView(c);
+        tab1Label.setText("연결 & 설정");
+        tab1Label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tab1Label.setSingleLine(true);
+        tab1Label.setEllipsize(TextUtils.TruncateAt.END);
+        tab1Wrap.addView(tab1Label);
+        NaruMotion.attachPressFeedback(tab1Wrap);
+
+        LinearLayout.LayoutParams t1Lp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        t1Lp.rightMargin = dp(c, 8);
+        tabTray.addView(tab1Wrap, t1Lp);
+
+        LinearLayout tab2Wrap = new LinearLayout(c);
+        tab2Wrap.setOrientation(LinearLayout.HORIZONTAL);
+        tab2Wrap.setGravity(Gravity.CENTER);
+        tab2Wrap.setMinimumHeight(dp(c, 48));
+        tab2Wrap.setClickable(true);
+        tab2Wrap.setFocusable(true);
+        tab2Wrap.setPadding(dp(c, 8), dp(c, 6), dp(c, 8), dp(c, 6));
+        tab2Wrap.setOnClickListener(onTab2);
+        TextView tab2Label = new TextView(c);
+        tab2Label.setText("미분류 빠른 교정");
+        tab2Label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tab2Label.setSingleLine(true);
+        tab2Label.setEllipsize(TextUtils.TruncateAt.END);
+        int maxLabelPx = Math.max(dp(c, 92), (int) (c.getResources().getDisplayMetrics().widthPixels * 0.30f));
+        tab2Label.setMaxWidth(maxLabelPx);
+        tab2Wrap.addView(tab2Label, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, 0f));
+
+        TextView tab2Badge = new TextView(c);
+        tab2Badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tab2Badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tab2Badge.setFontFeatureSettings("tnum");
+        tab2Badge.setIncludeFontPadding(false);
+        tab2Badge.setPadding(dp(c, 6), dp(c, 3), dp(c, 6), dp(c, 3));
+        tab2Badge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams bgLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bgLp.leftMargin = dp(c, 5);
+        tab2Wrap.addView(tab2Badge, bgLp);
+        NaruMotion.attachPressFeedback(tab2Wrap);
+
+        tabTray.addView(tab2Wrap, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
         LinearLayout.LayoutParams tabBarLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         tabBarLp.topMargin = dp(c, 10);
-
-        Button tab1Btn = new Button(c);
-        tab1Btn.setText("연결 & 설정");
-        tab1Btn.setAllCaps(false);
-        tab1Btn.setOnClickListener(onTab1);
-        LinearLayout.LayoutParams t1Lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        t1Lp.rightMargin = dp(c, 6);
-        tabBar.addView(tab1Btn, t1Lp);
-
-        Button tab2Btn = new Button(c);
-        tab2Btn.setText("미분류 빠른 교정");
-        tab2Btn.setAllCaps(false);
-        tab2Btn.setOnClickListener(onTab2);
-        tabBar.addView(tab2Btn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        header.addView(tabBar, tabBarLp);
+        header.addView(tabTray, tabBarLp);
         root.addView(header);
 
-        View divider = new View(c);
-        divider.setBackgroundColor(COLOR_BORDER);
-        root.addView(divider, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(c, 1)));
+        FrameLayout pinnedHeader = new FrameLayout(c);
+        pinnedHeader.setVisibility(View.GONE);
+        pinnedHeader.setPadding(dp(c, 16), dp(c, 2), dp(c, 16), dp(c, 6));
+        root.addView(pinnedHeader, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         FrameLayout contentContainer = new FrameLayout(c);
-        root.addView(contentContainer, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        return new ShellViews(root, tab1Btn, tab2Btn, oauthBanner, contentContainer);
+        root.addView(contentContainer, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        return new ShellViews(
+                root,
+                tab1Wrap, tab1Label,
+                tab2Wrap, tab2Label, tab2Badge,
+                oauthBannerWrap, oauthBannerText,
+                pinnedHeader,
+                contentContainer);
+    }
+
+    static void applyBannerState(
+            Context c, LinearLayout wrap, TextView tv, String text, boolean isError) {
+        if (wrap == null || tv == null) {
+            return;
+        }
+        if (text == null || text.isEmpty()) {
+            wrap.setVisibility(View.GONE);
+            return;
+        }
+        NaruTheme t = NaruTheme.of(c);
+        wrap.setVisibility(View.VISIBLE);
+        tv.setText(text);
+        wrap.setBackground(NaruTheme.stroked(
+                c,
+                isError ? t.warnSoft : t.accentSoft,
+                isError ? t.warnStroke : t.strokeStrong,
+                12,
+                1));
+        tv.setTextColor(isError ? t.warn : t.accent);
+    }
+
+    static void updateTabBarState(
+            Context c,
+            LinearLayout tab1Wrap,
+            TextView tab1Label,
+            LinearLayout tab2Wrap,
+            TextView tab2Label,
+            TextView tab2Badge,
+            int activeTab,
+            int unclCount) {
+        tab1Wrap.setContentDescription("연결 및 설정 탭");
+        tab2Label.setText("미분류 빠른 교정");
+        if (unclCount > 0) {
+            tab2Badge.setText(String.valueOf(unclCount));
+            tab2Badge.setVisibility(View.VISIBLE);
+            tab2Wrap.setContentDescription("미분류 빠른 교정 탭, " + unclCount + "개 대기");
+        } else {
+            tab2Badge.setVisibility(View.GONE);
+            tab2Wrap.setContentDescription("미분류 빠른 교정 탭");
+        }
+        styleSegmentedTab(c, tab1Wrap, tab1Label, null, activeTab == 0);
+        styleSegmentedTab(c, tab2Wrap, tab2Label, tab2Badge, activeTab == 1);
+    }
+
+    static void cycleThemeMode(Context c) {
+        Config.setThemeMode(c, NaruTheme.isDark(c) ? Config.THEME_LIGHT : Config.THEME_DARK);
     }
 
     static void copyNaruKeyToClipboard(final Context c) {

@@ -59,6 +59,11 @@ public final class Config {
     private static final String K_WEBHOOK_BATCH_MS = "webhook_batch_ms";
     private static final String K_WEBHOOK_APP_FILTERS = "webhook_app_filters_json";
     private static final String K_WEBHOOK_TAG_FILTERS = "webhook_tag_filters_json";
+    private static final String K_THEME_MODE = "theme_mode";
+
+    public static final String THEME_SYSTEM = "system";
+    public static final String THEME_DARK = "dark";
+    public static final String THEME_LIGHT = "light";
 
     private static final Object KEY_LOCK = new Object();
     static final Object DRIVE_STATE_LOCK = new Object();
@@ -610,6 +615,19 @@ public final class Config {
 
     public static void setWebhookTagFilters(Context c, Set<String> tags) {
         prefs(c).edit().putString(K_WEBHOOK_TAG_FILTERS, MiniJson.stringify(cleanSet(tags))).apply();
+    }
+
+    public static String themeMode(Context c) {
+        String v = prefs(c).getString(K_THEME_MODE, THEME_SYSTEM);
+        if (THEME_DARK.equals(v) || THEME_LIGHT.equals(v)) {
+            return v;
+        }
+        return THEME_SYSTEM;
+    }
+
+    public static void setThemeMode(Context c, String mode) {
+        String safe = (THEME_DARK.equals(mode) || THEME_LIGHT.equals(mode)) ? mode : THEME_SYSTEM;
+        prefs(c).edit().putString(K_THEME_MODE, safe).apply();
     }
 
     public static DriveClient newDriveClient(Context c) {

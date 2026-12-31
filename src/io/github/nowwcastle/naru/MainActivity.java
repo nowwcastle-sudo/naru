@@ -14,7 +14,6 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -49,10 +48,18 @@ public final class MainActivity extends Activity
     private boolean expandSecurity = false;
     private boolean expandWebhook = false;
 
-    private Button tab1Btn;
-    private Button tab2Btn;
+    private LinearLayout tab1Wrap;
+    private TextView tab1Label;
+    private LinearLayout tab2Wrap;
+    private TextView tab2Label;
+    private TextView tab2Badge;
+    private FrameLayout pinnedHeader;
     private FrameLayout contentContainer;
-    private TextView oauthBanner;
+    private LinearLayout oauthBannerWrap;
+    private TextView oauthBannerText;
+    private String lastBannerText = "";
+    private boolean lastBannerError = false;
+    private int lastRenderedTab = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -63,6 +70,7 @@ public final class MainActivity extends Activity
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
         Config.ensureNaruKey(this);
+        NaruTheme.applySystemBars(this);
         buildShell();
         OAuthCoordinator.attachCallback(this);
         handleIntent(getIntent());
@@ -96,61 +104,89 @@ public final class MainActivity extends Activity
         super.onDestroy();
     }
 
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        NaruTheme.applySystemBars(this);
+        buildShell();
+        restoreBannerIfAny();
+        renderCurrentTab();
+    }
+
     private void buildShell() {
-        UiKit.ShellViews views = UiKit.buildShell(
+        UiKit.ShellViews v = UiKit.buildShell(
                 this,
                 new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        activeTab = 0;
+                    @Override public void onClick(View vw) { activeTab = 0; renderCurrentTab(); }
+                },
+                new View.OnClickListener() {
+                    @Override public void onClick(View vw) { activeTab = 1; renderCurrentTab(); }
+                },
+                new View.OnClickListener() {
+                    @Override public void onClick(View vw) {
+                        UiKit.cycleThemeMode(MainActivity.this);
+                        NaruTheme.applySystemBars(MainActivity.this);
+                        buildShell();
+                        restoreBannerIfAny();
                         renderCurrentTab();
                     }
                 },
                 new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        activeTab = 1;
-                        renderCurrentTab();
-                    }
+                    @Override public void onClick(View vw) { clearOAuthBanner(); }
                 });
-        tab1Btn = views.tab1Btn;
-        tab2Btn = views.tab2Btn;
-        oauthBanner = views.oauthBanner;
-        contentContainer = views.contentContainer;
-        setContentView(views.root);
-        views.root.requestApplyInsets();
+        tab1Wrap = v.tab1Wrap; tab1Label = v.tab1Label;
+        tab2Wrap = v.tab2Wrap; tab2Label = v.tab2Label; tab2Badge = v.tab2Badge;
+        oauthBannerWrap = v.oauthBannerWrap; oauthBannerText = v.oauthBannerText;
+        pinnedHeader = v.pinnedHeader;
+        contentContainer = v.contentContainer;
+        setContentView(v.root);
+        v.root.requestApplyInsets();
     }
 
     private void renderCurrentTab() {
         if (contentContainer == null || isFinishing() || isDestroyed()) {
             return;
         }
-        int uncl = OutboxStore.get(this).unclassifiedCount();
-        tab2Btn.setText(uncl > 0 ? "미분류 빠른 교정 (" + uncl + ")" : "미분류 빠른 교정");
-        UiKit.styleTabButton(this, tab1Btn, activeTab == 0);
-        UiKit.styleTabButton(this, tab2Btn, activeTab == 1);
-
+        UiKit.updateTabBarState(
+                this, tab1Wrap, tab1Label, tab2Wrap, tab2Label, tab2Badge,
+                activeTab, OutboxStore.get(this).unclassifiedCount());
         contentContainer.removeAllViews();
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(
-                UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 24));
+        body.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 6), UiKit.dp(this, 16), UiKit.dp(this, 28));
         scroll.addView(body);
 
         if (activeTab == 0) {
+            if (pinnedHeader != null) {
+                pinnedHeader.removeAllViews();
+                pinnedHeader.setVisibility(View.GONE);
+            }
             SettingsTab.render(this, this, body);
         } else {
-            QuickFixTab.render(this, this, body);
+            QuickFixTab.render(this, this, pinnedHeader, body);
         }
         contentContainer.addView(scroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        if (lastRenderedTab != activeTab) {
+            NaruMotion.animateTabEnter(body);
+            lastRenderedTab = activeTab;
+        }
     }
 
     @Override
     public void refreshTab() {
         renderCurrentTab();
+    }
+
+    @Override
+    public void onDriveDisconnected() {
+        OAuthCoordinator.closeLoopback();
+        Config.clearPkcePending(this);
+        clearOAuthBanner();
+        toast("Google Drive 연결이 해제되었습니다.");
     }
 
     @Override
@@ -618,14 +654,19 @@ public final class MainActivity extends Activity
     }
 
     private void showOAuthBanner(String text, boolean isError) {
-        if (oauthBanner == null) {
-            return;
-        }
-        oauthBanner.setVisibility(View.VISIBLE);
-        oauthBanner.setText(clipMsg(text));
-        oauthBanner.setBackground(UiKit.pillDrawable(
-                this, isError ? UiKit.COLOR_WARN_BG : UiKit.COLOR_PRIMARY_SOFT, 8));
-        oauthBanner.setTextColor(isError ? UiKit.COLOR_WARN_FG : UiKit.COLOR_PRIMARY);
+        lastBannerText = clipMsg(text);
+        lastBannerError = isError;
+        UiKit.applyBannerState(this, oauthBannerWrap, oauthBannerText, lastBannerText, isError);
+    }
+
+    private void restoreBannerIfAny() {
+        UiKit.applyBannerState(this, oauthBannerWrap, oauthBannerText, lastBannerText, lastBannerError);
+    }
+
+    private void clearOAuthBanner() {
+        lastBannerText = "";
+        lastBannerError = false;
+        UiKit.applyBannerState(this, oauthBannerWrap, oauthBannerText, "", false);
     }
 
     private static String clipMsg(String s) {

@@ -139,7 +139,7 @@ All persistent state resides in a single SQLite database in `WAL` mode:
 - `WebhookSink` decrypts `events.payload_json` in memory when `encryptText` is enabled, re-applies `Masker.maskBodyWithContext`, sends in sub-batches (10 events for Discord/Slack, full batch for Standard JSON), retries once in-place on `429` when `retryAfterMs <= 5s`, and advances `sink_cursors['webhook']` after **every** successful HTTP POST sub-batch.
 
 ### `SinkDispatcher` & Foreground Execution
-- Independent single-thread executors for `DRIVE_EVENTS` (45s debounce), `DRIVE_AUDIO` (SAF scan + 60s gate + upload), and `WEBHOOK` (5–10s digest), each backed by bounded `PARTIAL_WAKE_LOCK` acquisition and `AlarmManager` retry alarms.
+- Independent single-thread executors for `DRIVE_EVENTS` (45s debounce, `allowWhileIdle=true` for overnight Doze delivery), `DRIVE_AUDIO` (SAF scan + 60s gate + upload, `allowWhileIdle=false` to avoid consuming the per-UID 9-min Doze quota on 15-min empty polls), and `WEBHOOK` (5–10s digest, `allowWhileIdle=true`), each backed by bounded `PARTIAL_WAKE_LOCK` acquisition and `AlarmManager` wakeups.
 - `BridgeService` runs as `START_STICKY` and passes `ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE` only when `Build.VERSION.SDK_INT >= 34`.
 
 ---

@@ -40,7 +40,7 @@ public final class SinkDispatcher {
             Executors.newSingleThreadScheduledExecutor();
 
     private static final Lane DRIVE_EVENTS_LANE = new Lane(
-            "naru:drive_events", ACTION_WAKE_DRIVE_EVENTS, REQUEST_DRIVE_EVENTS, false, 120_000L);
+            "naru:drive_events", ACTION_WAKE_DRIVE_EVENTS, REQUEST_DRIVE_EVENTS, true, 120_000L);
     private static final Lane DRIVE_AUDIO_LANE = new Lane(
             "naru:drive_audio", ACTION_WAKE_DRIVE_AUDIO, REQUEST_DRIVE_AUDIO, false, 600_000L);
     private static final Lane WEBHOOK_LANE = new Lane(

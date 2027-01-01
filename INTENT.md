@@ -1,7 +1,7 @@
 # Naru v2.0 — Intent & Architectural Contract
 
 ## 1. Goal
-Build and verify **Naru v2.0** (`io.github.nowwcastle.naru`), an open-source, zero-dependency pure Android Java context bridge and accompanying Python AI reader SDK (`naru_read.py` + `AGENTS.md`) distributed under the **Apache-2.0** license. Naru captures mobile notifications, optional call/voice recordings (via Android SAF), and optional SMS (in the non-Play `full` variant), protects sensitive data on-device, and syncs encrypted daily logs and chunked audio blobs to user-owned cloud storage (`Google Drive` via `drive.file` PKCE) or optional filtered webhooks.
+Build and verify **Naru v2.0** (`io.github.nowwcastle.naru`), a source-available, zero-dependency pure Android Java context bridge and accompanying Python AI reader SDK (`naru_read.py` + `AGENTS.md`) distributed under the **MITNC-1.0** (`LicenseRef-MITNC-1.0`) license. Naru captures mobile notifications, optional call/voice recordings (via Android SAF), and optional SMS (in the non-Play `full` variant), protects sensitive data on-device, and syncs encrypted daily logs and chunked audio blobs to user-owned cloud storage (`Google Drive` via `drive.file` PKCE) or optional filtered webhooks.
 
 ## 2. Core Design Axes
 1. **Operational Stability**: Single SQLite WAL `outbox.db` with per-sink cursors, 45-second smart debounce batching, 64KB streaming `308` resumable uploads, and API-29+ compatibility guards.

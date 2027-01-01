@@ -73,5 +73,5 @@ Naru is built purely with Android SDK + JDK classes. It embeds **no ads, analyti
 - Clear app data or uninstall Naru to erase local queues, preferences, and `NARU_KEY`.
 
 ### 7. Contact & Source Code
-- Source code (Apache-2.0): https://github.com/nowwcastle-sudo/naru
+- Source code (MITNC-1.0 / `LicenseRef-MITNC-1.0`): https://github.com/nowwcastle-sudo/naru
 - Privacy / security issues: https://github.com/nowwcastle-sudo/naru/issues

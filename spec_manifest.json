@@ -20,10 +20,10 @@
   ],
   "invariants": [
     {
-      "id": "INV-KAY-ADAPTER-COMPAT",
+      "id": "INV-NDJSON-COMPAT",
       "wave": 0,
       "kind": "python",
-      "target": "tests.test_kay_compat",
+      "target": "tests.test_ndjson_compat",
       "min_tests": 3,
       "require_zero_skip": true
     },
@@ -65,7 +65,7 @@
       "file": "drive_kit/tools/naru_read.py",
       "anchor": "AESGCM(k_enc).decrypt(nonce, ct, f\"naru:v1:{event_id}:{ts_ms}\"",
       "replace": "AESGCM(k_enc).decrypt(nonce, ct, f\"naru:v2:{event_id}:{ts_ms}\"",
-      "test_cmd": ["python", "-m", "unittest", "tests.test_kay_compat.KayAdapterCompatTests.test_query_json_stays_flat_ndjson_non_tty"]
+      "test_cmd": ["python", "-m", "unittest", "tests.test_ndjson_compat.NdjsonCompatTests.test_query_json_stays_flat_ndjson_non_tty"]
     }
   ]
 }

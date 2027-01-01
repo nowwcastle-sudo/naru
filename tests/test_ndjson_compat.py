@@ -30,7 +30,7 @@ REQUIRED_KEYS = {
 }
 
 
-class KayAdapterCompatTests(unittest.TestCase):
+class NdjsonCompatTests(unittest.TestCase):
     def _build_v1_archive(self, root: Path) -> None:
         key_bytes = naru_read.parse_naru_key(TEST_KEY)
         k_enc, k_mac = naru_read.derive_subkeys(key_bytes)

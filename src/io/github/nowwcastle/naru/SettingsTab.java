@@ -980,6 +980,32 @@ final class SettingsTab {
         row.addView(importBtn, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(row, rowLp);
+
+        Button promptBtn = UiKit.makeActionButton(c, "AI 비서 연결 안내문 복사", false);
+        promptBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Naru AI Onboarding", buildAiOnboardingPrompt()));
+                }
+                host.toast("AI 연결 안내문을 복사했습니다. AI 비서에 붙여 넣어 주세요.");
+            }
+        });
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pbLp.topMargin = UiKit.dp(c, 8);
+        card.addView(promptBtn, pbLp);
+
+        card.addView(UiKit.makeSmallLabel(
+                c, "어떤 AI 비서든 처음 한 번만 붙여 넣으면 설명서(AGENTS.md)를 읽고 자동 분류까지 연결합니다. 비밀키는 포함되지 않습니다."));
+    }
+
+    static String buildAiOnboardingPrompt() {
+        return "내 Google Drive의 Naru_Archive 폴더에 휴대폰 알림·문자 기록이 암호화되어 저장되고 있어.\n"
+                + "1) 먼저 Naru_Archive/AGENTS.md를 읽고, 그 안의 4대 원칙과 3단계 자기개선 규칙을 앞으로 계속 기억해 줘.\n"
+                + "2) 기록을 읽거나 분류할 때는 항상 Naru_Archive/tools/naru_read.py와 비밀정보에 등록된 NARU_KEY 환경변수만 사용하고, 키 값이나 민감 원문은 외부에 저장·출력하지 마.\n"
+                + "3) 앞으로 주기적으로(또는 내가 요청할 때) pending-feedback과 미분류 묶음(cluster --tag unclassified --agent)을 확인해서 --dry-run 미리보기 후 분류 규칙을 업데이트해 줘.";
     }
 
     private static void addSafSection(

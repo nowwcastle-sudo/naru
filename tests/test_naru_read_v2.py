@@ -477,5 +477,48 @@ class NaruReadV2Tests(unittest.TestCase):
                 naru_read._cache_db_path = orig_fn
 
 
+    def test_zero_explanation_discovery_hints(self) -> None:
+        key_str, _, k_enc, k_mac = _make_key(47)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "AGENTS.md").write_text("# Protocol\n", encoding="utf-8")
+            day = root / "2026-12" / "events" / "2026-12-27.jsonl"
+            _write_encrypted_event(
+                day, k_enc, k_mac, "u-1", 1798329600000,
+                pkg="com.example.news", channel_id="ch1", sender="Bot", tag="unclassified",
+            )
+
+            # doctor --agent before rules exist -> protocol_doc + next_actions
+            r_doc = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(r_doc.returncode, 0, r_doc.stderr)
+            doc = json.loads(r_doc.stdout.strip())["data"]
+            self.assertEqual(doc["protocol_doc"], str(root / "AGENTS.md"))
+            self.assertTrue(doc["next_actions"])
+
+            # non-agent query --json keeps stdout pure flat NDJSON, writes hint to stderr
+            r_flat = _run_cli(["query", "--root", str(root), "--json", "--strict-encrypted", "--no-cache"], key=key_str)
+            self.assertEqual(r_flat.returncode, 0, r_flat.stderr)
+            row = json.loads(r_flat.stdout.strip())
+            self.assertNotIn("ok", row)
+            self.assertIn("[naru] Read AGENTS.md", r_flat.stderr)
+
+            # agent query exposes stats.hint
+            r_ag = _run_cli(["query", "--root", str(root), "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(r_ag.returncode, 0, r_ag.stderr)
+            ag = json.loads(r_ag.stdout.strip())
+            self.assertIn("Read AGENTS.md", ag["stats"]["hint"])
+
+            # After adding a rule, doctor next_actions clears
+            r_add = _run_cli(
+                ["add-rule", "--root", str(root), "--tag", "news", "--pkg", "com.example.news", "--agent"],
+                key=key_str,
+            )
+            self.assertEqual(r_add.returncode, 0, r_add.stderr)
+            r_doc2 = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(r_doc2.returncode, 0, r_doc2.stderr)
+            doc2 = json.loads(r_doc2.stdout.strip())["data"]
+            self.assertEqual(doc2["next_actions"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1118,14 +1118,17 @@ def cmd_query(args: argparse.Namespace) -> int:
     agent = _is_agent(args)
     if args.limit is not None and args.limit < 0:
         raise NaruValidationError("--limit must be >= 0")
-    compiled_rules = [compile_rule(r) for r in load_rulebook(root, k_encs).get("rules", [])] if (not args.no_rules and rules_file_path(root).is_file()) else []
+    rulebook = load_rulebook(root, k_encs) if (not args.no_rules and rules_file_path(root).is_file()) else {}
+    compiled_rules, applied_fb = [compile_rule(r) for r in rulebook.get("rules", [])], {str(x) for x in rulebook.get("applied_feedback_ids", [])}
     raw_events, cache_hits = _iter_archive_events(root, k_encs, since_b, until_b, args.strict_encrypted, args.no_cache)
-    results, needle = [], (args.app.lower() if args.app else "")
+    results, needle, fb_cnt, uncl_cnt = [], (args.app.lower() if args.app else ""), 0, 0
     for event_id, inner in raw_events:
         view = _event_view(event_id, inner)
         base_tag = str(view.get("tag") or "unclassified")
         tag_dev, tag_eff, tag_src = resolve_event_tag(view, compiled_rules) if compiled_rules else (base_tag, base_tag, "tag_device")
         view.update({"tag_device": tag_dev, "tag_effective": tag_eff, "tag_source": tag_src, "tag": tag_eff})
+        if inner.get("kind") == "tag_feedback": fb_cnt += int(bool(event_id) and event_id not in applied_fb)
+        elif inner.get("kind") not in _EXEMPT_RULE_KINDS and tag_eff == "unclassified": uncl_cnt += 1
         if (args.tag and tag_eff != args.tag) or (args.kind and view.get("kind") != args.kind):
             continue
         if needle and needle not in str(view.get("app", "")).lower() and needle not in str(view.get("pkg", "")).lower():
@@ -1142,9 +1145,13 @@ def cmd_query(args: argparse.Namespace) -> int:
     emitted, used_bytes, byte_trunc, last_raw = _cap_by_bytes(results, _resolve_output_bounds(args, agent), fields)
     truncated = lim_trunc or byte_trunc
     next_cursor = f"{last_raw['ts_ms']}:{last_raw.get('id', '')}" if (truncated and last_raw is not None) else None
+    hint = f"Read AGENTS.md to auto-classify ({uncl_cnt} unclassified, {fb_cnt} feedback waiting): run cluster --tag unclassified --agent" if (not args.no_rules and ((not compiled_rules and (uncl_cnt > 0 or fb_cnt > 0)) or fb_cnt > 0 or uncl_cnt >= 10)) else None
     if agent:
-        _emit_agent_ok(emitted, next_cursor=next_cursor, truncated=truncated, stats={"count": len(emitted), "total_matched": total_matched, "bytes": used_bytes, "cache_hits": cache_hits})
+        st = {"count": len(emitted), "total_matched": total_matched, "bytes": used_bytes, "cache_hits": cache_hits}
+        if hint: st["hint"] = hint
+        _emit_agent_ok(emitted, next_cursor=next_cursor, truncated=truncated, stats=st)
         return EXIT_OK
+    if hint: sys.stderr.write(f"[naru] {hint}\n")
     for out_obj in emitted:
         preview = f"{out_obj.get('title') or ''}: {out_obj.get('body') or ''}".strip(": ")
         sys.stdout.write(one_line_json(out_obj) + "\n" if args.json else f"[{out_obj.get('iso_time', str(out_obj.get('ts_ms', '')))}] [{out_obj.get('tag', 'unclassified')}] ({out_obj.get('kind', '')}) {out_obj.get('app') or out_obj.get('pkg') or '-'} | {out_obj.get('sender') or '-'} | {preview}\n")
@@ -1351,12 +1358,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         except Exception as exc:
             po_status["error"] = str(exc)
     files, cache_path = iter_event_files(root), _cache_db_path()
+    next_actions = ["Read AGENTS.md for Naru's 3-step self-improvement loop", "Run: python tools/naru_read.py cluster --root <archive> --tag unclassified --agent"] if (key_valid and (not r_path.is_file() or (rule_count or 0) == 0)) else []
     report = {
         "root": str(root), "key_valid": key_valid, "kfp": kfp, "keyring_count": len(keyring), "key_error": key_err,
         "rules_exists": r_path.is_file(), "rule_count": rule_count, "rules_error": rules_err,
         "phone_overrides": po_status, "archive_days": len(files),
         "oldest_day": files[0].stem if files else None, "newest_day": files[-1].stem if files else None,
         "cache_path": str(cache_path), "cache_exists": cache_path.is_file(),
+        "protocol_doc": str(root / "AGENTS.md") if (root / "AGENTS.md").is_file() else None, "next_actions": next_actions,
     }
     if _is_agent(args):
         _emit_agent_ok(report)
@@ -1367,6 +1376,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"phone_overrides : exists={po_status['exists']} valid={po_status['valid']} rev={po_status['rev']} entries={po_status['entry_count']} bytes={po_status['bytes']}\n"
         f"archive_days    : {len(files)} ({report['oldest_day']} .. {report['newest_day']})\n"
         f"cache           : {cache_path} (exists={report['cache_exists']})\n"
+        + (f"next_actions    : {' | '.join(next_actions)}\n" if next_actions else "")
     )
     return EXIT_OK
 
@@ -1402,18 +1412,11 @@ def build_parser() -> argparse.ArgumentParser:
     px.add_argument("--approve-ignore", action="store_true")
     for p in (pq, pc, pf, pr, pa, pl, px, po):
         p.add_argument("--root", default=".")
-    for p in (pq, pc, pf):
-        p.add_argument("--since", default=None)
-        p.add_argument("--json", action="store_true")
-        p.add_argument("--strict-encrypted", action="store_true")
-    for p in (pq, pc, pf, po):
-        p.add_argument("--no-cache", action="store_true")
+    for p in (pq, pc, pf): p.add_argument("--since", default=None); p.add_argument("--json", action="store_true"); p.add_argument("--strict-encrypted", action="store_true")
+    for p in (pq, pc, pf, po): p.add_argument("--no-cache", action="store_true")
     for p in (pr, pa):
-        for flag in ("--dry-run", "--retroactive", "--force-today", "--approve-ignore"):
-            p.add_argument(flag, action="store_true")
-    for p in (pq, pc, pd, pf, pr, pa, pl, px, po):
-        p.add_argument("--key", default=None)
-        p.add_argument("--agent", dest="sub_agent", action="store_true")
+        for flag in ("--dry-run", "--retroactive", "--force-today", "--approve-ignore"): p.add_argument(flag, action="store_true")
+    for p in (pq, pc, pd, pf, pr, pa, pl, px, po): p.add_argument("--key", default=None); p.add_argument("--agent", dest="sub_agent", action="store_true")
     return parser
 
 def main(argv: list[str] | None = None) -> int:

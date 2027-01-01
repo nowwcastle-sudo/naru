@@ -22,6 +22,7 @@
 ## 주요 기능
 
 - **실시간 자동 수집**: 앱 알림(`core`·`full`)과 문자메시지(`full` 전용, 알림 미러와 중복 자동 제거)를 날짜별로 모아 저장합니다.
+- **멀티 클라우드 저장소**: **Google Drive**(내장 PKCE), **OneDrive**(AppFolder PKCE, `Files.ReadWrite.AppFolder`), **NAS / WebDAV**(HTTPS 전용 Basic/Bearer 인증 — 시놀로지·Nextcloud·네트워크 드라이브)를 모두 지원합니다.
 - **통화·음성 녹음 백업 (선택 · SAF)**: 원하는 폴더를 연결해 두면 새로 생성된 녹음 파일을 안정화 후 단방향 업로드합니다(기본 **OFF**, `MANAGE_EXTERNAL_STORAGE` 미사용).
 - **기기 내 기본 암호화**: 업로드 전 `naru1_` 키로 일별 로그(`YYYY-MM/events/YYYY-MM-DD.jsonl`)와 64 KB 분할 녹음(`.m4a.naru`)을 `AES-256-GCM`으로 잠급니다.
 - **개인정보 제어**: 민감정보 마스킹(인증번호·카드·계좌·주민번호) ON/OFF, 수집 제외 앱 선택, 선택형 웹훅 연동(Discord·Slack·표준 JSON)을 지원합니다.

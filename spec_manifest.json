@@ -16,7 +16,9 @@
     "DriveException.java",
     "DriveClient.java",
     "OAuthPkce.java",
-    "WebhookClient.java"
+    "WebhookClient.java",
+    "WebDavClient.java",
+    "OneDriveClient.java"
   ],
   "invariants": [
     {
@@ -55,7 +57,7 @@
       "id": "INV-JAVA-CORE",
       "wave": 0,
       "kind": "java_all",
-      "min_tests": 4,
+      "min_tests": 6,
       "require_zero_skip": true
     },
     {

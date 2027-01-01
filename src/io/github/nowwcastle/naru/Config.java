@@ -87,6 +87,26 @@ public final class Config {
     private static final String K_WEBHOOK_TAG_FILTERS = "webhook_tag_filters_json";
     private static final String K_THEME_MODE = "theme_mode";
 
+    private static final String K_PKCE_PROVIDER = "pkce_provider";
+    private static final String K_OD_REFRESH = "onedrive_refresh_token";
+    private static final String K_OD_EMAIL = "onedrive_email";
+    private static final String K_OD_PAUSED = "onedrive_paused";
+    private static final String K_OD_CUSTOM_CID = "onedrive_custom_client_id";
+    private static final String K_OD_KIT_VER = "onedrive_kit_version";
+    private static final String K_LAST_OD_FLUSH_MS = "last_onedrive_flush_ms";
+    private static final String K_OD_LAST_OVR_MS = "onedrive_last_ovr_ms";
+
+    private static final String K_WD_ENABLED = "webdav_enabled";
+    private static final String K_WD_URL = "webdav_url";
+    private static final String K_WD_USER = "webdav_user";
+    private static final String K_WD_SECRET = "webdav_secret";
+    private static final String K_WD_KIT_VER = "webdav_kit_version";
+    private static final String K_LAST_WD_FLUSH_MS = "last_webdav_flush_ms";
+    private static final String K_WD_LAST_OVR_MS = "webdav_last_ovr_ms";
+
+    public static final String PKCE_PROVIDER_GOOGLE = "google";
+    public static final String PKCE_PROVIDER_ONEDRIVE = "onedrive";
+
     public static final String THEME_SYSTEM = "system";
     public static final String THEME_DARK = "dark";
     public static final String THEME_LIGHT = "light";
@@ -801,6 +821,189 @@ public final class Config {
     public static void setThemeMode(Context c, String mode) {
         String safe = (THEME_DARK.equals(mode) || THEME_LIGHT.equals(mode)) ? mode : THEME_SYSTEM;
         prefs(c).edit().putString(K_THEME_MODE, safe).apply();
+    }
+
+    public static String pkceProvider(Context c) {
+        String p = prefs(c).getString(K_PKCE_PROVIDER, PKCE_PROVIDER_GOOGLE);
+        return PKCE_PROVIDER_ONEDRIVE.equals(p) ? PKCE_PROVIDER_ONEDRIVE : PKCE_PROVIDER_GOOGLE;
+    }
+
+    public static void setPkceProvider(Context c, String provider) {
+        String safe = PKCE_PROVIDER_ONEDRIVE.equals(provider) ? PKCE_PROVIDER_ONEDRIVE : PKCE_PROVIDER_GOOGLE;
+        prefs(c).edit().putString(K_PKCE_PROVIDER, safe).commit();
+    }
+
+    public static boolean hasBuiltInOneDriveClientId() {
+        return BuildConfig.DEFAULT_ONEDRIVE_CLIENT_ID != null
+                && !BuildConfig.DEFAULT_ONEDRIVE_CLIENT_ID.trim().isEmpty();
+    }
+
+    public static String onedriveCustomClientId(Context c) {
+        String s = prefs(c).getString(K_OD_CUSTOM_CID, "");
+        return s == null ? "" : s.trim();
+    }
+
+    public static void setOnedriveCustomClientId(Context c, String id) {
+        prefs(c).edit().putString(K_OD_CUSTOM_CID, id == null ? "" : id.trim()).commit();
+    }
+
+    public static String effectiveOneDriveClientId(Context c) {
+        String custom = onedriveCustomClientId(c);
+        if (!custom.isEmpty()) {
+            return custom;
+        }
+        return BuildConfig.DEFAULT_ONEDRIVE_CLIENT_ID == null ? "" : BuildConfig.DEFAULT_ONEDRIVE_CLIENT_ID.trim();
+    }
+
+    public static String onedriveRefreshToken(Context c) {
+        String s = prefs(c).getString(K_OD_REFRESH, "");
+        return s == null ? "" : s.trim();
+    }
+
+    public static String onedriveEmail(Context c) {
+        String s = prefs(c).getString(K_OD_EMAIL, "");
+        return s == null ? "" : s.trim();
+    }
+
+    public static boolean isOneDriveConnected(Context c) {
+        return !onedriveRefreshToken(c).isEmpty();
+    }
+
+    public static boolean onedrivePaused(Context c) {
+        return prefs(c).getBoolean(K_OD_PAUSED, false);
+    }
+
+    public static void setOnedrivePaused(Context c, boolean paused) {
+        prefs(c).edit().putBoolean(K_OD_PAUSED, paused).commit();
+    }
+
+    public static boolean onedriveActive(Context c) {
+        return enabled(c) && isOneDriveConnected(c) && !onedrivePaused(c);
+    }
+
+    public static void saveOneDriveConnection(Context c, String refreshToken, String email) {
+        prefs(c).edit()
+                .putString(K_OD_REFRESH, refreshToken == null ? "" : refreshToken.trim())
+                .putString(K_OD_EMAIL, email == null ? "" : email.trim())
+                .putBoolean(K_OD_PAUSED, false)
+                .putInt(K_OD_KIT_VER, 0)
+                .commit();
+    }
+
+    public static void updateOneDriveRefreshToken(Context c, String refreshToken) {
+        if (refreshToken != null && !refreshToken.trim().isEmpty()) {
+            prefs(c).edit().putString(K_OD_REFRESH, refreshToken.trim()).commit();
+        }
+    }
+
+    public static void disconnectOneDrive(Context c) {
+        prefs(c).edit()
+                .remove(K_OD_REFRESH)
+                .remove(K_OD_EMAIL)
+                .putBoolean(K_OD_PAUSED, false)
+                .putInt(K_OD_KIT_VER, 0)
+                .putLong(K_OD_LAST_OVR_MS, 0L)
+                .commit();
+    }
+
+    public static int onedriveKitVersion(Context c) {
+        return prefs(c).getInt(K_OD_KIT_VER, 0);
+    }
+
+    public static void setOnedriveKitVersion(Context c, int ver) {
+        prefs(c).edit().putInt(K_OD_KIT_VER, ver).apply();
+    }
+
+    public static long lastOneDriveFlushMs(Context c) {
+        return prefs(c).getLong(K_LAST_OD_FLUSH_MS, 0L);
+    }
+
+    public static void setLastOneDriveFlushMs(Context c, long ms) {
+        prefs(c).edit().putLong(K_LAST_OD_FLUSH_MS, ms).apply();
+    }
+
+    public static long onedriveLastOverridesCheckMs(Context c) {
+        return prefs(c).getLong(K_OD_LAST_OVR_MS, 0L);
+    }
+
+    public static void setOnedriveLastOverridesCheckMs(Context c, long ms) {
+        prefs(c).edit().putLong(K_OD_LAST_OVR_MS, ms).apply();
+    }
+
+    public static boolean webdavEnabled(Context c) {
+        return prefs(c).getBoolean(K_WD_ENABLED, false);
+    }
+
+    public static void setWebdavEnabled(Context c, boolean val) {
+        prefs(c).edit().putBoolean(K_WD_ENABLED, val).commit();
+    }
+
+    public static String webdavUrl(Context c) {
+        String s = prefs(c).getString(K_WD_URL, "");
+        return s == null ? "" : s.trim();
+    }
+
+    public static String webdavUser(Context c) {
+        String s = prefs(c).getString(K_WD_USER, "");
+        return s == null ? "" : s.trim();
+    }
+
+    public static String webdavSecret(Context c) {
+        String s = prefs(c).getString(K_WD_SECRET, "");
+        return s == null ? "" : s;
+    }
+
+    public static void saveWebdavConfig(Context c, String url, String user, String secret) {
+        String cleanUrl = WebDavClient.validateBaseUrl(url);
+        prefs(c).edit()
+                .putString(K_WD_URL, cleanUrl)
+                .putString(K_WD_USER, user == null ? "" : user.trim())
+                .putString(K_WD_SECRET, secret == null ? "" : secret)
+                .putInt(K_WD_KIT_VER, 0)
+                .commit();
+    }
+
+    public static void clearWebdav(Context c) {
+        prefs(c).edit()
+                .putBoolean(K_WD_ENABLED, false)
+                .remove(K_WD_URL)
+                .remove(K_WD_USER)
+                .remove(K_WD_SECRET)
+                .putInt(K_WD_KIT_VER, 0)
+                .putLong(K_WD_LAST_OVR_MS, 0L)
+                .commit();
+    }
+
+    public static boolean webdavActive(Context c) {
+        return enabled(c) && webdavEnabled(c) && !webdavUrl(c).isEmpty();
+    }
+
+    public static int webdavKitVersion(Context c) {
+        return prefs(c).getInt(K_WD_KIT_VER, 0);
+    }
+
+    public static void setWebdavKitVersion(Context c, int ver) {
+        prefs(c).edit().putInt(K_WD_KIT_VER, ver).apply();
+    }
+
+    public static long lastWebdavFlushMs(Context c) {
+        return prefs(c).getLong(K_LAST_WD_FLUSH_MS, 0L);
+    }
+
+    public static void setLastWebdavFlushMs(Context c, long ms) {
+        prefs(c).edit().putLong(K_LAST_WD_FLUSH_MS, ms).apply();
+    }
+
+    public static long webdavLastOverridesCheckMs(Context c) {
+        return prefs(c).getLong(K_WD_LAST_OVR_MS, 0L);
+    }
+
+    public static void setWebdavLastOverridesCheckMs(Context c, long ms) {
+        prefs(c).edit().putLong(K_WD_LAST_OVR_MS, ms).apply();
+    }
+
+    public static boolean anyCloudConnected(Context c) {
+        return isDriveConnected(c) || isOneDriveConnected(c) || webdavActive(c);
     }
 
     public static String buildHealthJson(Context c, OutboxStore db) {

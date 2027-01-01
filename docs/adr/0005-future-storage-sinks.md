@@ -1,6 +1,6 @@
 # ADR 0005: Future Cloud Storage Sinks (v1.1 OneDrive & v1.2 WebDAV)
 
-- **Status**: Proposed (Interface Ready in v2.0)
+- **Status**: Implemented in v2.1 (`OneDriveClient`/`OneDriveSink`, `WebDavClient`/`WebDavSink`, `DB_VERSION=3` `audio_sink_state`)
 - **Date**: 2026-12-30
 
 ## Context

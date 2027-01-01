@@ -50,6 +50,12 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="io.github.nowwcastle.naru" android:path="/oauth2redirect"/>
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="io.github.nowwcastle.naru" android:host="onedrive" android:path="/callback"/>
+            </intent-filter>
         </activity>
 
         <service

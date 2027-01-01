@@ -13,7 +13,9 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ManifestPath,
 
-    [string]$OAuthClientId = ''
+    [string]$OAuthClientId = '',
+
+    [string]$OneDriveClientId = ''
 )
 
 Set-StrictMode -Version Latest
@@ -38,6 +40,14 @@ $clientId = $OAuthClientId.Trim()
 $escapedId = Escape-JavaString $clientId
 $escapedVariant = Escape-JavaString $Variant
 
+if ([string]::IsNullOrEmpty($OneDriveClientId)) {
+    $envOdId = [Environment]::GetEnvironmentVariable('NARU_ONEDRIVE_CLIENT_ID')
+    if ($null -ne $envOdId) {
+        $OneDriveClientId = $envOdId
+    }
+}
+$escapedOdId = Escape-JavaString $OneDriveClientId.Trim()
+
 $bcDir = Split-Path -Parent $BuildConfigPath
 if ($bcDir -and -not (Test-Path -LiteralPath $bcDir)) {
     New-Item -ItemType Directory -Path $bcDir -Force | Out-Null
@@ -50,6 +60,7 @@ $buildConfigLines = @(
     "    static final boolean IS_FULL = $IsFull;",
     "    static final String VARIANT = `"$escapedVariant`";",
     "    static final String DEFAULT_OAUTH_CLIENT_ID = `"$escapedId`";",
+    "    static final String DEFAULT_ONEDRIVE_CLIENT_ID = `"$escapedOdId`";",
     '}'
 )
 [System.IO.File]::WriteAllText($BuildConfigPath, ($buildConfigLines -join "`n") + "`n", $utf8NoBom)

@@ -27,12 +27,14 @@ import java.util.regex.Pattern;
 public final class OutboxStore extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "outbox.db";
-    public static final int DB_VERSION = 2;
+    public static final int DB_VERSION = 3;
     private static final int RECENT_IDS_CAP = 512;
     private static final long DEDUP_RETENTION_MS = 72L * 3600_000L;
     private static final Pattern DAY_KEY_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
 
     public static final String SINK_GDRIVE = "gdrive";
+    public static final String SINK_ONEDRIVE = "onedrive";
+    public static final String SINK_WEBDAV = "webdav";
     public static final String SINK_WEBHOOK = "webhook";
     public static final String SOURCE_LOCAL = "local";
     public static final String SOURCE_REMOTE = "remote";
@@ -174,6 +176,11 @@ public final class OutboxStore extends SQLiteOpenHelper {
                 + "group_key TEXT PRIMARY KEY, tag TEXT NOT NULL, updated_ms INTEGER NOT NULL,"
                 + "source TEXT NOT NULL DEFAULT 'local', deleted INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS dedup_ids(id TEXT PRIMARY KEY, seen_ms INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS audio_sink_state("
+                + "doc_uri TEXT NOT NULL, sink_id TEXT NOT NULL, state INTEGER NOT NULL DEFAULT 0,"
+                + "remote_id TEXT, session_uri TEXT, attempts INTEGER NOT NULL DEFAULT 0,"
+                + "next_try_ms INTEGER NOT NULL DEFAULT 0, done_ms INTEGER NOT NULL DEFAULT 0,"
+                + "PRIMARY KEY(doc_uri, sink_id))");
     }
 
     @Override
@@ -195,6 +202,13 @@ public final class OutboxStore extends SQLiteOpenHelper {
             } finally {
                 db.endTransaction();
             }
+        }
+        if (oldVersion < 3) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS audio_sink_state("
+                    + "doc_uri TEXT NOT NULL, sink_id TEXT NOT NULL, state INTEGER NOT NULL DEFAULT 0,"
+                    + "remote_id TEXT, session_uri TEXT, attempts INTEGER NOT NULL DEFAULT 0,"
+                    + "next_try_ms INTEGER NOT NULL DEFAULT 0, done_ms INTEGER NOT NULL DEFAULT 0,"
+                    + "PRIMARY KEY(doc_uri, sink_id))");
         }
     }
 
@@ -882,6 +896,46 @@ public final class OutboxStore extends SQLiteOpenHelper {
                     new String[]{String.valueOf(AUDIO_STATE_PENDING)})) {
                 return (c.moveToFirst() && !c.isNull(0)) ? c.getLong(0) : -1L;
             }
+        }
+    }
+
+    public AudioUploadRow nextAudioForSink(String sinkId, long nowMs) {
+        synchronized (writeLock) {
+            String sql = "SELECT a.doc_uri, a.rel_path, a.size, a.mtime_ms, a.month, "
+                    + "COALESCE(s.state, 0), s.remote_id, s.session_uri, COALESCE(s.attempts, 0), "
+                    + "COALESCE(s.next_try_ms, 0), COALESCE(s.done_ms, 0) "
+                    + "FROM audio_uploads a LEFT JOIN audio_sink_state s "
+                    + "ON a.doc_uri = s.doc_uri AND s.sink_id = ? "
+                    + "WHERE COALESCE(s.state, 0) = 0 AND COALESCE(s.next_try_ms, 0) <= ? "
+                    + "ORDER BY a.mtime_ms ASC LIMIT 1";
+            try (Cursor c = getReadableDatabase().rawQuery(sql, new String[]{sinkId, String.valueOf(nowMs)})) {
+                if (!c.moveToFirst()) return null;
+                AudioUploadRow r = new AudioUploadRow();
+                r.docUri = c.getString(0); r.relPath = c.getString(1); r.size = c.getLong(2);
+                r.mtimeMs = c.getLong(3); r.month = c.getString(4); r.state = c.getInt(5);
+                r.fileId = c.getString(6); r.sessionUri = c.getString(7); r.attempts = c.getInt(8);
+                r.nextTryMs = c.getLong(9); r.doneMs = c.getLong(10);
+                return r;
+            }
+        }
+    }
+
+    public void updateAudioSinkState(String sinkId, AudioUploadRow r) {
+        if (r == null || r.docUri == null || sinkId == null) return;
+        synchronized (writeLock) {
+            ContentValues cv = new ContentValues();
+            cv.put("doc_uri", r.docUri); cv.put("sink_id", sinkId); cv.put("state", r.state);
+            cv.put("remote_id", r.fileId); cv.put("session_uri", r.sessionUri);
+            cv.put("attempts", r.attempts); cv.put("next_try_ms", r.nextTryMs); cv.put("done_ms", r.doneMs);
+            getWritableDatabase().insertWithOnConflict("audio_sink_state", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+    }
+
+    public int pendingAudioCountForSink(String sinkId) {
+        synchronized (writeLock) {
+            return queryInt("SELECT COUNT(*) FROM audio_uploads a LEFT JOIN audio_sink_state s "
+                    + "ON a.doc_uri = s.doc_uri AND s.sink_id = ? WHERE COALESCE(s.state, 0) = 0",
+                    new String[]{sinkId});
         }
     }
 

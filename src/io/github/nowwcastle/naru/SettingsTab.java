@@ -59,6 +59,7 @@ final class SettingsTab {
         void refreshTab();
         void toast(String msg);
         void onDriveDisconnected();
+        void onOneDriveDisconnected();
         boolean isNotificationListenerEnabled();
         boolean isBatteryOptimizationIgnored();
         void launchNotificationListenerSettings();
@@ -66,6 +67,8 @@ final class SettingsTab {
         void requestPostNotificationsPermission();
         void requestSmsPermission();
         void startDrivePkceFlow();
+        void startOneDrivePkceFlow();
+        void testWebDavConnection(String url, String user, String secret);
         void launchSafTreePicker();
         void showExcludedAppsDialog();
         void showWebhookAppPickerDialog();
@@ -79,6 +82,8 @@ final class SettingsTab {
     }
 
     private static boolean oauthAdvancedExpanded = false;
+    private static boolean onedriveExpanded = false;
+    private static boolean webdavExpanded = false;
     private static String draftClientId;
     private static String draftClientSecret;
     private static String draftWebhookUrl;
@@ -125,6 +130,8 @@ final class SettingsTab {
         addOnboardingStep1Card(c, t, host, parent);
         addOnboardingStep2Card(c, t, host, parent);
         addOnboardingStep3Card(c, t, host, parent);
+        addOneDriveSection(c, t, host, parent);
+        addWebDavSection(c, t, host, parent);
         addSafSection(c, t, host, parent);
         addSecuritySection(c, t, host, parent);
         addWebhookSection(c, t, host, parent);
@@ -315,7 +322,7 @@ final class SettingsTab {
         bLp.topMargin = UiKit.dp(c, 12);
         bLp.bottomMargin = UiKit.dp(c, 12);
 
-        final TextView driveNum = addTelemetryTile(c, t, bento, "Drive 대기", 0, false, 6);
+        final TextView driveNum = addTelemetryTile(c, t, bento, "클라우드 대기", 0, false, 6);
         final TextView audioNum = addTelemetryTile(c, t, bento, "녹음 대기", 0, false, 6);
         final TextView unclNum = addTelemetryTile(c, t, bento, "미분류", 0, false, 0);
         card.addView(bento, bLp);
@@ -326,6 +333,14 @@ final class SettingsTab {
             public void run() {
                 OutboxStore db = OutboxStore.get(appCtx);
                 final int drivePending = db.pendingEventsCount(OutboxStore.SINK_GDRIVE);
+                int cloudPendingSum = Config.isDriveConnected(appCtx) ? drivePending : 0;
+                if (Config.isOneDriveConnected(appCtx)) {
+                    cloudPendingSum += db.pendingEventsCount(OutboxStore.SINK_ONEDRIVE);
+                }
+                if (Config.webdavActive(appCtx)) {
+                    cloudPendingSum += db.pendingEventsCount(OutboxStore.SINK_WEBDAV);
+                }
+                final int cloudPending = cloudPendingSum;
                 final int audioPending = db.pendingAudioCount();
                 final int failedAudio = db.failedAudioCount();
                 final int unclCount = db.unclassifiedCount();
@@ -335,7 +350,7 @@ final class SettingsTab {
                         if (!isAlive(c)) {
                             return;
                         }
-                        driveNum.setText(String.valueOf(drivePending));
+                        driveNum.setText(String.valueOf(cloudPending));
                         audioNum.setText(String.valueOf(audioPending));
                         unclNum.setText(String.valueOf(unclCount));
                         unclNum.setTextColor(unclCount > 0 ? t.accent : t.text);
@@ -495,7 +510,7 @@ final class SettingsTab {
         if (host.isNotificationListenerEnabled()) {
             done++;
         }
-        if (Config.isDriveConnected(c)) {
+        if (Config.anyCloudConnected(c)) {
             done++;
         }
         String key = Config.ensureNaruKey(c);
@@ -1006,6 +1021,160 @@ final class SettingsTab {
                 + "1) 먼저 Naru_Archive/AGENTS.md를 읽고, 그 안의 4대 원칙과 3단계 자기개선 규칙을 앞으로 계속 기억해 줘.\n"
                 + "2) 기록을 읽거나 분류할 때는 항상 Naru_Archive/tools/naru_read.py와 비밀정보에 등록된 NARU_KEY 환경변수만 사용하고, 키 값이나 민감 원문은 외부에 저장·출력하지 마.\n"
                 + "3) 앞으로 주기적으로(또는 내가 요청할 때) pending-feedback과 미분류 묶음(cluster --tag unclassified --agent)을 확인해서 --dry-run 미리보기 후 분류 규칙을 업데이트해 줘.";
+    }
+
+    private static void addOneDriveSection(
+            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+        LinearLayout card = UiKit.makeCard(c, parent);
+        boolean connected = Config.isOneDriveConnected(c);
+        boolean paused = Config.onedrivePaused(c);
+        LinearLayout body = UiKit.addCollapsibleHeader(
+                c, card, "OneDrive 연결 (PKCE · 선택)",
+                NaruIcons.icon(c, NaruIcons.FOLDER, connected && !paused ? t.accent : t.textSecondary),
+                connected ? (paused ? "PAUSED" : "LINKED") : "OFF",
+                connected && !paused,
+                onedriveExpanded,
+                next -> onedriveExpanded = next);
+
+        boolean builtIn = Config.hasBuiltInOneDriveClientId();
+        TextView desc = new TextView(c);
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        desc.setTextColor(connected ? t.accent : t.textMuted);
+        if (connected) {
+            String em = Config.onedriveEmail(c);
+            desc.setText("연결됨: " + (em.isEmpty() ? "(계정 확인됨)" : em) + (paused ? " · 일시정지" : " · 자동 동기화 활성"));
+        } else if (builtIn) {
+            desc.setText("공식 Microsoft 앱 ID 내장됨 · Apps/Naru_Archive/ 전용 최소 권한(PKCE)");
+        } else {
+            desc.setText("Azure 앱 등록 후 발급받은 Application (client) ID를 입력하세요. (Apps/Naru_Archive/ 전용)");
+        }
+        body.addView(desc);
+
+        final EditText cidInput = makeStyledInput(c, t, "OneDrive Application (client) ID (UUID)",
+                InputType.TYPE_CLASS_TEXT, Config.onedriveCustomClientId(c));
+        LinearLayout.LayoutParams ciLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ciLp.topMargin = UiKit.dp(c, 8);
+        body.addView(cidInput, ciLp);
+
+        Button connectBtn = UiKit.makeActionButton(c, connected ? "OneDrive 재연결" : "OneDrive 연결", !connected);
+        connectBtn.setOnClickListener(v -> {
+            Config.setOnedriveCustomClientId(c, cidInput.getText().toString());
+            host.startOneDrivePkceFlow();
+        });
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cbLp.topMargin = UiKit.dp(c, 8);
+        body.addView(connectBtn, cbLp);
+
+        if (connected) {
+            LinearLayout sub = new LinearLayout(c);
+            sub.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = UiKit.dp(c, 8);
+            Button pBtn = UiKit.makeActionButton(c, paused ? "OneDrive 재개" : "OneDrive 일시정지", false);
+            pBtn.setOnClickListener(v -> {
+                Config.setOnedrivePaused(c, !paused);
+                if (paused) SinkDispatcher.kickAll(c);
+                host.refreshTab();
+            });
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            pLp.rightMargin = UiKit.dp(c, 8);
+            sub.addView(pBtn, pLp);
+
+            Button dBtn = UiKit.makeActionButton(c, "해제", false, true);
+            dBtn.setOnClickListener(v -> {
+                Config.disconnectOneDrive(c);
+                host.onOneDriveDisconnected();
+                host.refreshTab();
+            });
+            sub.addView(dBtn, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            body.addView(sub, slp);
+        }
+    }
+
+    private static void addWebDavSection(
+            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+        LinearLayout card = UiKit.makeCard(c, parent);
+        boolean active = Config.webdavActive(c);
+        LinearLayout body = UiKit.addCollapsibleHeader(
+                c, card, "NAS / WebDAV 저장소 (선택)",
+                NaruIcons.icon(c, NaruIcons.FOLDER, active ? t.accent : t.textSecondary),
+                active ? "ON" : "OFF",
+                active,
+                webdavExpanded,
+                next -> webdavExpanded = next);
+
+        UiKit.addSwitchRow(c, body, "NAS / WebDAV 동기화 사용 (HTTPS 전용)", Config.webdavEnabled(c), true,
+                (bv, checked) -> {
+                    if (checked && Config.webdavUrl(c).isEmpty()) {
+                        host.toast("먼저 HTTPS 서버 주소를 입력하고 저장하세요.");
+                        Config.setWebdavEnabled(c, false);
+                    } else {
+                        Config.setWebdavEnabled(c, checked);
+                        if (checked) SinkDispatcher.kickAll(c);
+                    }
+                    host.refreshTab();
+                });
+
+        final EditText urlInput = makeStyledInput(c, t, "https://nas.example.com/dav",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, Config.webdavUrl(c));
+        body.addView(UiKit.makeSmallLabel(c, "WebDAV HTTPS 서버 주소 (시놀로지 · Nextcloud · 네트워크 드라이브)"));
+        body.addView(urlInput);
+
+        final EditText userInput = makeStyledInput(c, t, "(선택 · 비우면 Bearer 토큰 사용)",
+                InputType.TYPE_CLASS_TEXT, Config.webdavUser(c));
+        body.addView(UiKit.makeSmallLabel(c, "아이디 (Basic 인증용 · 선택)"));
+        body.addView(userInput);
+
+        final EditText secInput = makeStyledInput(c, t, "앱 비밀번호 또는 Bearer 토큰",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, Config.webdavSecret(c));
+        body.addView(UiKit.makeSmallLabel(c, "비밀번호 또는 토큰 (기기 내 전용 저장)"));
+        body.addView(secInput);
+
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rLp.topMargin = UiKit.dp(c, 8);
+
+        Button testBtn = UiKit.makeActionButton(c, "연결 테스트", false);
+        testBtn.setOnClickListener(v -> host.testWebDavConnection(
+                urlInput.getText().toString(), userInput.getText().toString(), secInput.getText().toString()));
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tLp.rightMargin = UiKit.dp(c, 8);
+        row.addView(testBtn, tLp);
+
+        Button saveBtn = UiKit.makeActionButton(c, "저장", true);
+        saveBtn.setOnClickListener(v -> {
+            try {
+                Config.saveWebdavConfig(c, urlInput.getText().toString(),
+                        userInput.getText().toString(), secInput.getText().toString());
+                Config.setWebdavEnabled(c, true);
+                SinkDispatcher.kickAll(c);
+                host.toast("NAS/WebDAV 설정을 저장하고 동기화를 시작했습니다.");
+                host.refreshTab();
+            } catch (IllegalArgumentException e) {
+                host.toast("저장 실패: " + e.getMessage());
+            }
+        });
+        row.addView(saveBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(row, rLp);
+
+        if (!Config.webdavUrl(c).isEmpty()) {
+            Button clearBtn = UiKit.makeActionButton(c, "NAS/WebDAV 설정 초기화", false, true);
+            LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            clLp.topMargin = UiKit.dp(c, 8);
+            clearBtn.setOnClickListener(v -> {
+                Config.clearWebdav(c);
+                host.toast("NAS/WebDAV 설정을 지웠습니다.");
+                host.refreshTab();
+            });
+            body.addView(clearBtn, clLp);
+        }
     }
 
     private static void addSafSection(

@@ -175,10 +175,36 @@ public final class MainActivity extends Activity
 
     @Override
     public void onDriveDisconnected() {
-        OAuthCoordinator.closeLoopback();
-        Config.clearPkcePending(this);
-        clearOAuthBanner();
-        toast("Google Drive 연결이 해제되었습니다.");
+        OAuthCoordinator.closeLoopback(); Config.clearPkcePending(this);
+        clearOAuthBanner(); toast("Google Drive 연결이 해제되었습니다.");
+    }
+    @Override
+    public void onOneDriveDisconnected() {
+        OAuthCoordinator.closeLoopback(); Config.clearPkcePending(this);
+        SinkDispatcher.resetOneDriveCaches(); clearOAuthBanner(); toast("OneDrive 연결이 해제되었습니다.");
+    }
+    @Override
+    public void startOneDrivePkceFlow() {
+        String cid = Config.effectiveOneDriveClientId(this);
+        if (cid.isEmpty()) { toast("OneDrive Client ID를 먼저 입력하세요."); return; }
+        String v = OAuthPkce.generateCodeVerifier(), s = OAuthPkce.generateState();
+        Config.setPkceProvider(this, Config.PKCE_PROVIDER_ONEDRIVE);
+        Config.savePkcePending(this, v, s, cid, OneDriveClient.REDIRECT_URI_CUSTOM);
+        String url = OneDriveClient.buildAuthUrl(cid, OneDriveClient.REDIRECT_URI_CUSTOM, OAuthPkce.codeChallengeS256(v), s);
+        launchExternalActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)), "브라우저를 열 수 없습니다.");
+    }
+    @Override
+    public void testWebDavConnection(final String url, final String user, final String secret) {
+        final String cleanUrl;
+        try { cleanUrl = WebDavClient.validateBaseUrl(url); }
+        catch (IllegalArgumentException e) { toast("주소 오류: " + clipMsg(e.getMessage())); return; }
+        toast("NAS/WebDAV 연결 테스트 중...");
+        runInBackground(() -> {
+            try {
+                int code = new WebDavClient().testConnection(cleanUrl, WebDavClient.buildAuthHeader(user, secret));
+                runOnUiIfAlive(() -> toast("연결 성공! (HTTP " + code + ")"));
+            } catch (Exception e) { runOnUiIfAlive(() -> toast("연결 실패: " + clipMsg(e.getMessage()))); }
+        });
     }
 
     @Override
@@ -351,6 +377,7 @@ public final class MainActivity extends Activity
         String verifier = OAuthPkce.generateCodeVerifier();
         String state = OAuthPkce.generateState();
         String challenge = OAuthPkce.codeChallengeS256(verifier);
+        Config.setPkceProvider(this, Config.PKCE_PROVIDER_GOOGLE);
         Config.savePkcePending(this, verifier, state, clientId, redirectUri);
 
         if (newReceiver != null) {
@@ -405,18 +432,28 @@ public final class MainActivity extends Activity
         String scheme = data.getScheme();
         String path = data.getPath();
         String lowerScheme = scheme == null ? "" : scheme.toLowerCase(Locale.US);
-        boolean isCustom = OAuthPkce.EXPECTED_SCHEME.equals(lowerScheme)
-                && OAuthPkce.EXPECTED_PATH.equals(path);
-        boolean isReverse = lowerScheme.startsWith("com.googleusercontent.apps.")
-                && OAuthPkce.EXPECTED_PATH.equals(path);
-        if (!isCustom && !isReverse) {
-            return;
-        }
+        boolean isOneDrive = OAuthPkce.EXPECTED_SCHEME.equals(lowerScheme)
+                && OneDriveClient.EXPECTED_HOST.equals(data.getHost()) && OneDriveClient.EXPECTED_PATH.equals(path);
+        boolean isCustom = OAuthPkce.EXPECTED_SCHEME.equals(lowerScheme) && OAuthPkce.EXPECTED_PATH.equals(path);
+        boolean isReverse = lowerScheme.startsWith("com.googleusercontent.apps.") && OAuthPkce.EXPECTED_PATH.equals(path);
+        if (!isOneDrive && !isCustom && !isReverse) return;
         setIntent(new Intent(this, MainActivity.class));
-        if (!Config.hasActivePkceSession(this)) {
-            return;
-        }
+        if (!Config.hasActivePkceSession(this)) return;
+        if (isOneDrive) { completeOneDriveCallback(data.toString()); return; }
         completeOAuthCallback(data.toString());
+    }
+    private void completeOneDriveCallback(String uriStr) {
+        String v = Config.pkceVerifier(this), s = Config.pkceState(this);
+        String cid = Config.pkceClientId(this), redir = Config.pkceRedirectUri(this);
+        final String code;
+        try { code = OAuthPkce.extractAuthCode(uriStr, s, redir); }
+        catch (RuntimeException e) { showOAuthBanner("OneDrive 연결 실패: " + clipMsg(e.getMessage()), true); return; }
+        Config.clearPkcePending(this);
+        showOAuthBanner("OneDrive 토큰 교환 중...", false);
+        OAuthCoordinator.exchangeOneDriveAsync(getApplicationContext(), cid, code, v, redir, (email, err) -> runOnUiIfAlive(() -> {
+            if (err != null) showOAuthBanner("OneDrive 토큰 교환 오류: " + clipMsg(err), true);
+            else { showOAuthBanner("OneDrive 연결 완료" + (email == null || email.isEmpty() ? "" : " (" + email + ")"), false); renderCurrentTab(); }
+        }));
     }
 
     private void completeOAuthCallback(String uriStr) {

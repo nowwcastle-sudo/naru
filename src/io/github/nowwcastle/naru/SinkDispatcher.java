@@ -20,16 +20,22 @@ public final class SinkDispatcher {
     public static final String ACTION_WAKE_DRIVE_EVENTS = "io.github.nowwcastle.naru.WAKE_DRIVE_EVENTS";
     public static final String ACTION_WAKE_DRIVE_AUDIO = "io.github.nowwcastle.naru.WAKE_DRIVE_AUDIO";
     public static final String ACTION_WAKE_WEBHOOK = "io.github.nowwcastle.naru.WAKE_WEBHOOK";
+    public static final String ACTION_WAKE_ONEDRIVE = "io.github.nowwcastle.naru.WAKE_ONEDRIVE";
+    public static final String ACTION_WAKE_WEBDAV = "io.github.nowwcastle.naru.WAKE_WEBDAV";
 
     private static final int REQUEST_DRIVE_EVENTS = 101;
     private static final int REQUEST_DRIVE_AUDIO = 102;
     private static final int REQUEST_WEBHOOK = 103;
+    private static final int REQUEST_ONEDRIVE = 104;
+    private static final int REQUEST_WEBDAV = 105;
 
     private static final long AUDIO_POLL_INTERVAL_MS = 15L * 60_000L;
     private static final int DRIVE_BATCH_LIMIT = 200;
     private static final int WEBHOOK_BATCH_LIMIT = 100;
 
     private static final GoogleDriveSink DRIVE_SINK = new GoogleDriveSink();
+    private static final OneDriveSink ONEDRIVE_SINK = new OneDriveSink();
+    private static final WebDavSink WEBDAV_SINK = new WebDavSink();
     private static final WebhookSink WEBHOOK_SINK = new WebhookSink();
 
     private static final ScheduledExecutorService SCHEDULER =
@@ -39,6 +45,10 @@ public final class SinkDispatcher {
             "naru:drive_events", ACTION_WAKE_DRIVE_EVENTS, REQUEST_DRIVE_EVENTS, true, 120_000L);
     private static final Lane DRIVE_AUDIO_LANE = new Lane(
             "naru:drive_audio", ACTION_WAKE_DRIVE_AUDIO, REQUEST_DRIVE_AUDIO, false, 600_000L);
+    private static final Lane ONEDRIVE_LANE = new Lane(
+            "naru:onedrive", ACTION_WAKE_ONEDRIVE, REQUEST_ONEDRIVE, true, 180_000L);
+    private static final Lane WEBDAV_LANE = new Lane(
+            "naru:webdav", ACTION_WAKE_WEBDAV, REQUEST_WEBDAV, true, 180_000L);
     private static final Lane WEBHOOK_LANE = new Lane(
             "naru:webhook", ACTION_WAKE_WEBHOOK, REQUEST_WEBHOOK, true, 120_000L);
 
@@ -93,6 +103,16 @@ public final class SinkDispatcher {
                 }
             });
         }
+        if (ONEDRIVE_SINK.isEnabled(app)) {
+            int p = OutboxStore.get(app).pendingEventsCount(ONEDRIVE_SINK.id());
+            long delay = DriveRules.eventDelayMs(System.currentTimeMillis(), Config.lastOneDriveFlushMs(app), p);
+            scheduleLane(app, ONEDRIVE_LANE, delay, () -> drainSecondaryCloud(app, ONEDRIVE_SINK, ONEDRIVE_LANE, false));
+        }
+        if (WEBDAV_SINK.isEnabled(app)) {
+            int p = OutboxStore.get(app).pendingEventsCount(WEBDAV_SINK.id());
+            long delay = DriveRules.eventDelayMs(System.currentTimeMillis(), Config.lastWebdavFlushMs(app), p);
+            scheduleLane(app, WEBDAV_LANE, delay, () -> drainSecondaryCloud(app, WEBDAV_SINK, WEBDAV_LANE, false));
+        }
         if (WEBHOOK_SINK.isEnabled(app)) {
             long delay = Config.webhookBatchMs(app);
             scheduleLane(app, WEBHOOK_LANE, delay, new Runnable() {
@@ -107,6 +127,10 @@ public final class SinkDispatcher {
 
     static void resetDriveCaches() {
         DRIVE_SINK.resetMemoryCaches();
+    }
+
+    static void resetOneDriveCaches() {
+        ONEDRIVE_SINK.resetMemoryCache();
     }
 
     private static void resetBackoff(Lane lane) {
@@ -135,6 +159,14 @@ public final class SinkDispatcher {
                     }
                 });
             }
+        }
+        if (ONEDRIVE_SINK.isEnabled(app)) {
+            resetBackoff(ONEDRIVE_LANE);
+            scheduleLane(app, ONEDRIVE_LANE, 0L, () -> drainSecondaryCloud(app, ONEDRIVE_SINK, ONEDRIVE_LANE, true));
+        }
+        if (WEBDAV_SINK.isEnabled(app)) {
+            resetBackoff(WEBDAV_LANE);
+            scheduleLane(app, WEBDAV_LANE, 0L, () -> drainSecondaryCloud(app, WEBDAV_SINK, WEBDAV_LANE, true));
         }
         if (WEBHOOK_SINK.isEnabled(app)) {
             resetBackoff(WEBHOOK_LANE);
@@ -168,6 +200,14 @@ public final class SinkDispatcher {
                 });
             }
         }
+        if (ONEDRIVE_SINK.isEnabled(app)) {
+            resetBackoff(ONEDRIVE_LANE);
+            scheduleLane(app, ONEDRIVE_LANE, 0L, () -> drainSecondaryCloud(app, ONEDRIVE_SINK, ONEDRIVE_LANE, false));
+        }
+        if (WEBDAV_SINK.isEnabled(app)) {
+            resetBackoff(WEBDAV_LANE);
+            scheduleLane(app, WEBDAV_LANE, 0L, () -> drainSecondaryCloud(app, WEBDAV_SINK, WEBDAV_LANE, false));
+        }
         if (WEBHOOK_SINK.isEnabled(app)) {
             resetBackoff(WEBHOOK_LANE);
             scheduleLane(app, WEBHOOK_LANE, 0L, new Runnable() {
@@ -190,6 +230,14 @@ public final class SinkDispatcher {
                     drainDriveAudio(app);
                 }
             });
+        }
+        if (ONEDRIVE_SINK.isEnabled(app) && isAudioReady(app)) {
+            resetBackoff(ONEDRIVE_LANE);
+            scheduleLane(app, ONEDRIVE_LANE, 0L, () -> drainSecondaryCloud(app, ONEDRIVE_SINK, ONEDRIVE_LANE, false));
+        }
+        if (WEBDAV_SINK.isEnabled(app) && isAudioReady(app)) {
+            resetBackoff(WEBDAV_LANE);
+            scheduleLane(app, WEBDAV_LANE, 0L, () -> drainSecondaryCloud(app, WEBDAV_SINK, WEBDAV_LANE, false));
         }
         BridgeService.refresh(app);
     }
@@ -229,6 +277,14 @@ public final class SinkDispatcher {
                 });
             } else {
                 cancelAlarm(app, DRIVE_AUDIO_LANE);
+            }
+        } else if (ACTION_WAKE_ONEDRIVE.equals(action)) {
+            if (ONEDRIVE_SINK.isEnabled(app)) {
+                scheduleLane(app, ONEDRIVE_LANE, 0L, () -> drainSecondaryCloud(app, ONEDRIVE_SINK, ONEDRIVE_LANE, false));
+            }
+        } else if (ACTION_WAKE_WEBDAV.equals(action)) {
+            if (WEBDAV_SINK.isEnabled(app)) {
+                scheduleLane(app, WEBDAV_LANE, 0L, () -> drainSecondaryCloud(app, WEBDAV_SINK, WEBDAV_LANE, false));
             }
         } else if (ACTION_WAKE_WEBHOOK.equals(action)) {
             if (WEBHOOK_SINK.isEnabled(app)) {
@@ -511,10 +567,59 @@ public final class SinkDispatcher {
         setAlarm(c, lane, now + delay);
     }
 
+    private static void drainSecondaryCloud(Context c, StorageSink sink, Lane lane, boolean forcePull) {
+        if (!sink.isEnabled(c)) {
+            return;
+        }
+        OutboxStore db = OutboxStore.get(c);
+        try {
+            while (sink.isEnabled(c)) {
+                List<OutboxStore.EventRow> batch = db.readBatchForSink(sink.id(), DRIVE_BATCH_LIMIT);
+                if (batch.isEmpty()) {
+                    break;
+                }
+                sink.sendEvents(c, batch);
+            }
+            if (sink instanceof OneDriveSink) {
+                ((OneDriveSink) sink).pullRemoteOverridesIfDue(c, forcePull);
+            } else if (sink instanceof WebDavSink) {
+                ((WebDavSink) sink).pullRemoteOverridesIfDue(c, forcePull);
+            }
+            if (isAudioReady(c)) {
+                SafAudioCollector.scan(c);
+                while (sink.isEnabled(c) && isAudioReady(c)) {
+                    OutboxStore.AudioUploadRow next = db.nextAudioForSink(sink.id(), System.currentTimeMillis());
+                    if (next == null) {
+                        break;
+                    }
+                    sink.uploadNextAudio(c, db);
+                }
+            }
+            synchronized (lane.lock) {
+                lane.attempts = 0;
+                lane.notBeforeMs = 0L;
+            }
+            db.purge(DriveRules.dayKey(System.currentTimeMillis()), protectedSinkIds(c));
+            cancelAlarm(c, lane);
+        } catch (DriveException e) {
+            scheduleBackoff(c, lane, e.status, e.retryAfterMs);
+        } catch (IOException e) {
+            scheduleBackoff(c, lane, 0, 0L);
+        } catch (Exception e) {
+            scheduleBackoff(c, lane, 0, 0L);
+        }
+    }
+
     public static List<String> protectedSinkIds(Context c) {
         List<String> ids = new ArrayList<String>();
-        if (Config.isDriveConnected(c) || !Config.webhookEnabled(c)) {
+        if (Config.isDriveConnected(c) || (!Config.isOneDriveConnected(c) && !Config.webdavActive(c) && !Config.webhookEnabled(c))) {
             ids.add(OutboxStore.SINK_GDRIVE);
+        }
+        if (Config.isOneDriveConnected(c)) {
+            ids.add(OutboxStore.SINK_ONEDRIVE);
+        }
+        if (Config.webdavActive(c)) {
+            ids.add(OutboxStore.SINK_WEBDAV);
         }
         if (Config.webhookEnabled(c)) {
             ids.add(OutboxStore.SINK_WEBHOOK);

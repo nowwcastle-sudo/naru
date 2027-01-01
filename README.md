@@ -22,6 +22,7 @@ English | [한국어](README.ko.md)
 ## Core Features
 
 - **Real-time capture**: Collects app notifications (`core` and `full`) and optional SMS (`full` only, with automatic deduplication against notification mirrors).
+- **Multi-cloud storage**: Syncs to **Google Drive** (built-in PKCE), **OneDrive** (AppFolder PKCE, `Files.ReadWrite.AppFolder`), and **NAS / WebDAV** (HTTPS-only RFC 4918 Basic/Bearer auth for Synology, Nextcloud, and home servers).
 - **Optional recording backup (SAF)**: Backs up newly recorded call/voice files via Android Storage Access Framework (default **OFF**, no `MANAGE_EXTERNAL_STORAGE`).
 - **On-device encryption by default**: Encrypts daily logs (`YYYY-MM/events/YYYY-MM-DD.jsonl`) and 64 KB-chunked audio files (`.m4a.naru`) with `AES-256-GCM` before upload using your own `naru1_` key.
 - **Privacy controls**: Toggle sensitive-info masking (`[OTP]`, `[CARD]`, `[ACCOUNT]`, `[RRN]`), exclude specific apps, or turn on optional filtered webhooks (Discord, Slack, standard JSON).

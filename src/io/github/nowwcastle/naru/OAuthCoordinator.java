@@ -167,4 +167,35 @@ final class OAuthCoordinator {
             // Best-effort executor submission.
         }
     }
+
+    static void exchangeOneDriveAsync(
+            final Context appCtx,
+            final String clientId,
+            final String code,
+            final String verifier,
+            final String redirectUri,
+            final java.util.function.BiConsumer<String, String> onDone) {
+        REVOKE_EXEC.execute(() -> {
+            try {
+                OAuthPkce.TokenResult res = OneDriveClient.exchangeCode(
+                        OneDriveClient.TOKEN_ENDPOINT, clientId, code, verifier, redirectUri);
+                String email = "";
+                try {
+                    email = OneDriveClient.fetchUserEmail(OneDriveClient.GRAPH_BASE, res.accessToken);
+                } catch (Exception ignored) {
+                    // Email lookup is optional.
+                }
+                if (res.refreshToken == null || res.refreshToken.isEmpty()) {
+                    throw new IllegalStateException("OneDrive refresh_token이 응답에 없습니다.");
+                }
+                Config.saveOneDriveConnection(appCtx, res.refreshToken, email);
+                SinkDispatcher.resetOneDriveCaches();
+                BridgeService.start(appCtx);
+                SinkDispatcher.kickAll(appCtx);
+                onDone.accept(email, null);
+            } catch (Exception e) {
+                onDone.accept(null, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            }
+        });
+    }
 }

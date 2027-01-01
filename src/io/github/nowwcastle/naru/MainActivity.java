@@ -13,7 +13,6 @@ import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.View;
-import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -27,11 +26,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
-/**
- * Programmatic pure-Android host shell for Naru v2.0.
- * Delegates Tab 1 (SettingsTab) and Tab 2 (QuickFixTab), runs DB/crypto/App-query/OAuth work
- * off the UI thread, and manages API 29-36 WindowInsets & OAuth loopback/scheme callbacks.
- */
 public final class MainActivity extends Activity
         implements SettingsTab.Host, QuickFixTab.Host, OAuthCoordinator.Callback {
 
@@ -66,8 +60,6 @@ public final class MainActivity extends Activity
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 33) {
             setRecentsScreenshotEnabled(false);
-        } else {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
         Config.ensureNaruKey(this);
         NaruTheme.applySystemBars(this);
@@ -225,12 +217,10 @@ public final class MainActivity extends Activity
                             }
                         });
                     } catch (Exception ignored) {
-                        // Guard activity background worker.
                     }
                 }
             });
         } catch (RejectedExecutionException ignored) {
-            // Activity shutting down via onDestroy().
         }
     }
 
@@ -469,14 +459,22 @@ public final class MainActivity extends Activity
                             null, clientId, clientSecret, code, verifier, expectedRedirect);
                     String refreshToken = res.refreshToken;
                     String email = "";
+                    boolean aboutLookupFailed = false;
+                    boolean aboutTransientFailure = false;
                     try {
                         String aboutEmail = DriveClient.fetchAboutEmailWithAccessToken(
                                 null, res.accessToken);
                         if (aboutEmail != null) {
                             email = aboutEmail;
                         }
+                    } catch (DriveException de) {
+                        aboutLookupFailed = true;
+                        aboutTransientFailure = de.isLocalError() || de.isRateLimited() || de.isServerError();
+                    } catch (IOException ioe) {
+                        aboutLookupFailed = true;
+                        aboutTransientFailure = true;
                     } catch (Exception ignored) {
-                        // Email lookup is best-effort.
+                        aboutLookupFailed = true;
                     }
                     if (refreshToken == null || refreshToken.isEmpty()) {
                         String existingEmail = Config.driveEmail(MainActivity.this);
@@ -486,6 +484,14 @@ public final class MainActivity extends Activity
                         }
                     }
                     if (refreshToken == null || refreshToken.isEmpty()) {
+                        if (aboutLookupFailed) {
+                            if (aboutTransientFailure) {
+                                throw new IllegalStateException(
+                                        "네트워크 또는 Google Drive 일시 오류로 계정 확인(/about)에 실패했습니다. 잠시 후 다시 시도하세요.");
+                            }
+                            throw new IllegalStateException(
+                                    "계정 정보 조회(/about)에 실패해 기존 토큰 재사용 여부를 확인할 수 없습니다. 잠시 후 다시 시도하세요.");
+                        }
                         throw new IllegalStateException(
                                 "refresh_token을 받지 못했습니다. Google 계정 권한 철회 후 다시 시도하세요.");
                     }
@@ -495,11 +501,14 @@ public final class MainActivity extends Activity
                     SinkDispatcher.ensureDriveKitAsync(MainActivity.this);
                     SinkDispatcher.kickAll(MainActivity.this);
                     final String displayEmail = email;
+                    final boolean emailLookupDeferred = aboutLookupFailed;
                     runOnUiIfAlive(new Runnable() {
                         @Override
                         public void run() {
-                            showOAuthBanner("Google Drive 연결 완료"
-                                    + (displayEmail.isEmpty() ? "" : " (" + displayEmail + ")"), false);
+                            String suffix = !displayEmail.isEmpty()
+                                    ? " (" + displayEmail + ")"
+                                    : (emailLookupDeferred ? " (계정 이메일 조회 일시 실패)" : "");
+                            showOAuthBanner("Google Drive 연결 완료" + suffix, false);
                             renderCurrentTab();
                         }
                     });
@@ -525,7 +534,6 @@ public final class MainActivity extends Activity
                     getContentResolver().takePersistableUriPermission(
                             treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 } catch (SecurityException ignored) {
-                    // Best-effort persistable grant.
                 }
                 String label = SafAudioCollector.extractTreeLabel(this, treeUri);
                 Config.setSafTree(this, treeUri, label);
@@ -635,7 +643,6 @@ public final class MainActivity extends Activity
         try {
             bgExec.execute(task);
         } catch (RejectedExecutionException ignored) {
-            // Activity shutting down via onDestroy().
         }
     }
 

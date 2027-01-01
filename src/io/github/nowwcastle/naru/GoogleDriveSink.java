@@ -11,6 +11,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -19,17 +20,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.crypto.AEADBadTagException;
 
-/**
- * Primary StorageSink targeting Google Drive (drive.file scope, Naru_Archive/).
- * Handles first-connect kit deployment, daily YYYY-MM/events/YYYY-MM-DD.jsonl sync,
- * and 64KB streaming encrypted .m4a.naru uploads with verified 308 resume.
- */
 public final class GoogleDriveSink implements StorageSink {
 
-    public static final int KIT_VERSION = 1;
+    public static final int KIT_VERSION = 2;
     private static final long FOLDER_CACHE_TTL_MS = 6L * 3600_000L;
+    private static final long OVERRIDES_PULL_TTL_MS = 6L * 3600_000L;
     private static final int MAX_FOLDER_CACHE_ENTRIES = 256;
+    private static final int MAX_DAY_ID_CACHE_ENTRIES = 16;
+
+    static final class CacheIoException extends IOException {
+        CacheIoException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
 
     private static final class FolderEntry {
         final String id;
@@ -43,6 +48,8 @@ public final class GoogleDriveSink implements StorageSink {
 
     private final ConcurrentHashMap<String, FolderEntry> folderCache =
             new ConcurrentHashMap<String, FolderEntry>();
+    private final ConcurrentHashMap<String, Set<String>> dayIdCache =
+            new ConcurrentHashMap<String, Set<String>>();
     private final Object clientLock = new Object();
     private final Object kitLock = new Object();
 
@@ -80,6 +87,7 @@ public final class GoogleDriveSink implements StorageSink {
 
     void resetMemoryCaches() {
         folderCache.clear();
+        dayIdCache.clear();
         synchronized (clientLock) {
             cachedClient = null;
             cachedTokenKey = "";
@@ -88,6 +96,7 @@ public final class GoogleDriveSink implements StorageSink {
 
     private void clearCaches(Context c) {
         folderCache.clear();
+        dayIdCache.clear();
         Config.setDriveRootFolderId(c, "");
         OutboxStore.get(c).resetDayFiles();
     }
@@ -185,10 +194,146 @@ public final class GoogleDriveSink implements StorageSink {
             byte[] naruReadBytes = readAssetBytes(c, "tools/naru_read.py");
             uploadKitFile(client, toolsId, "naru_read.py", DriveRules.mime("naru_read.py"), naruReadBytes);
 
+            ensurePhoneOverridesStub(c, client, rootId, epoch);
+
             synchronized (Config.DRIVE_STATE_LOCK) {
                 if (Config.driveAccountEpoch() == epoch) {
                     Config.setDriveKitVersion(c, KIT_VERSION);
                 }
+            }
+        }
+    }
+
+    private void ensurePhoneOverridesStub(Context c, DriveClient client, String rootId, long epoch)
+            throws IOException {
+        String rulesId = ensureFolder(client, rootId, "rules");
+        String existingId = client.findFile(rulesId, PhoneOverridesCodec.OVERRIDES_FILE_NAME);
+        if (existingId != null && !existingId.isEmpty()) {
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() == epoch) {
+                    Config.setOverridesFileId(c, existingId);
+                }
+            }
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Crypto.KeySet keySet = Config.getKeySet(c);
+        String stubInner = MiniJson.obj(
+                "v", Integer.valueOf(1),
+                "rev", Long.valueOf(0L),
+                "ts_ms", Long.valueOf(now),
+                "entries", Collections.emptyList());
+        String stubLine = Crypto.encryptLine(
+                keySet, PhoneOverridesCodec.OVERRIDES_EVENT_ID, now, stubInner) + "\n";
+        byte[] stubBytes = stubLine.getBytes(StandardCharsets.UTF_8);
+        String newId = client.newId();
+        String finalId = newId;
+        try {
+            String session = client.startCreate(
+                    newId,
+                    rulesId,
+                    PhoneOverridesCodec.OVERRIDES_FILE_NAME,
+                    DriveRules.mime(PhoneOverridesCodec.OVERRIDES_FILE_NAME),
+                    stubBytes.length);
+            putBytesFully(client, session, stubBytes);
+        } catch (DriveException ce) {
+            if (ce.isConflict()) {
+                String racedId = client.findFile(rulesId, PhoneOverridesCodec.OVERRIDES_FILE_NAME);
+                if (racedId != null && !racedId.isEmpty()) {
+                    finalId = racedId;
+                } else {
+                    throw ce;
+                }
+            } else {
+                throw ce;
+            }
+        }
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            if (Config.driveAccountEpoch() == epoch) {
+                Config.setOverridesFileId(c, finalId);
+            }
+        }
+    }
+
+    public void pullRemoteOverridesIfDue(Context c, boolean force) {
+        if (!Config.driveActive(c)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!force && (now - Config.lastOverridesCheckMs(c)) < OVERRIDES_PULL_TTL_MS) {
+            return;
+        }
+        long epoch;
+        DriveClient client;
+        String fileId;
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            epoch = Config.driveAccountEpoch();
+            client = getClient(c);
+            fileId = Config.overridesFileId(c);
+        }
+        // Strictly isolated: NEVER call clearCaches(c) on 404/403/GCM/schema failures.
+        try {
+            if (fileId.isEmpty()) {
+                String rootId = ensureRootFolder(c, client, epoch);
+                String rulesId = client.findFolder(rootId, "rules");
+                if (rulesId == null || rulesId.isEmpty()) {
+                    recordOverridesMeta(c, epoch, Config.OVR_UNAVAILABLE, now);
+                    return;
+                }
+                String found = client.findFile(rulesId, PhoneOverridesCodec.OVERRIDES_FILE_NAME);
+                if (found == null || found.isEmpty()) {
+                    recordOverridesMeta(c, epoch, Config.OVR_UNAVAILABLE, now);
+                    return;
+                }
+                fileId = found;
+                synchronized (Config.DRIVE_STATE_LOCK) {
+                    if (Config.driveAccountEpoch() != epoch) {
+                        return;
+                    }
+                    Config.setOverridesFileId(c, fileId);
+                }
+            }
+
+            DriveClient.FileMeta meta = client.getFileMeta(fileId);
+            if (meta == null || meta.trashed) {
+                recordOverridesMeta(c, epoch, Config.OVR_UNAVAILABLE, now);
+                return;
+            }
+            String remoteMod = meta.modifiedTime == null ? "" : meta.modifiedTime.trim();
+            if (!force && !remoteMod.isEmpty() && remoteMod.equals(Config.overridesModifiedTime(c))) {
+                recordOverridesMeta(c, epoch, Config.OVR_NOT_MODIFIED, now);
+                return;
+            }
+
+            byte[] raw = client.downloadFile(fileId);
+            PhoneOverridesCodec.OverridesDoc doc =
+                    PhoneOverridesCodec.parseEncryptedBytes(Config.getKeySet(c), raw);
+            synchronized (Config.DRIVE_STATE_LOCK) {
+                if (Config.driveAccountEpoch() != epoch) {
+                    return;
+                }
+                OutboxStore.get(c).replaceRemoteOverrides(doc.toActiveOverrideMap(), now);
+                Config.setOverridesStatus(c, Config.OVR_OK);
+                Config.setOverridesRev(c, doc.rev);
+                Config.setOverridesModifiedTime(c, remoteMod);
+                Config.setLastOverridesCheckMs(c, now);
+            }
+        } catch (AEADBadTagException e) {
+            recordOverridesMeta(c, epoch, Config.OVR_KEY_MISMATCH, now);
+        } catch (GeneralSecurityException e) {
+            recordOverridesMeta(c, epoch, Config.OVR_SCHEMA_REJECTED, now);
+        } catch (IllegalArgumentException e) {
+            recordOverridesMeta(c, epoch, Config.OVR_SCHEMA_REJECTED, now);
+        } catch (Exception e) {
+            recordOverridesMeta(c, epoch, Config.OVR_UNAVAILABLE, now);
+        }
+    }
+
+    private static void recordOverridesMeta(Context c, long epoch, String status, long tsMs) {
+        synchronized (Config.DRIVE_STATE_LOCK) {
+            if (Config.driveAccountEpoch() == epoch) {
+                Config.setOverridesStatus(c, status);
+                Config.setLastOverridesCheckMs(c, tsMs);
             }
         }
     }
@@ -215,11 +360,8 @@ public final class GoogleDriveSink implements StorageSink {
     }
 
     private void uploadKitFile(
-            DriveClient client,
-            String parentId,
-            String name,
-            String mime,
-            byte[] bytes) throws IOException {
+            DriveClient client, String parentId, String name, String mime, byte[] bytes)
+            throws IOException {
         String existingId = client.findFile(parentId, name);
         String sessionUri;
         if (existingId != null && !existingId.isEmpty()) {
@@ -289,6 +431,7 @@ public final class GoogleDriveSink implements StorageSink {
                 OutboxStore.DayFileRow df;
                 synchronized (Config.DRIVE_STATE_LOCK) {
                     if (Config.driveAccountEpoch() != epoch) {
+                        dayIdCache.clear();
                         return new SinkResult(0, 0L, false);
                     }
                     df = db.dayFile(dayKey);
@@ -297,6 +440,7 @@ public final class GoogleDriveSink implements StorageSink {
                 int created = df == null ? 0 : df.created;
                 String cachedJsonl = df == null ? null : df.cachedJsonl;
                 long syncedSeq = df == null ? 0L : df.syncedSeq;
+                boolean loadedFromDisk = false;
 
                 if (fileId.isEmpty()) {
                     String foundId = client.findFile(eventsFolderId, fileName);
@@ -319,17 +463,31 @@ public final class GoogleDriveSink implements StorageSink {
                     } else {
                         cachedJsonl = "";
                     }
+                } else {
+                    loadedFromDisk = true;
                 }
 
-                Set<String> existingIds = DriveRules.extractJsonlIds(cachedJsonl);
+                Set<String> existingIds = null;
+                if (loadedFromDisk) {
+                    Set<String> mem = dayIdCache.get(dayKey);
+                    if (mem != null) {
+                        existingIds = ConcurrentHashMap.newKeySet();
+                        existingIds.addAll(mem);
+                    }
+                }
+                if (existingIds == null) {
+                    Set<String> parsed = DriveRules.extractJsonlIds(cachedJsonl);
+                    existingIds = ConcurrentHashMap.newKeySet();
+                    existingIds.addAll(parsed);
+                }
+
                 List<String> newLines = new ArrayList<String>();
                 long dayMaxSeq = syncedSeq;
                 for (OutboxStore.EventRow row : dayRows) {
                     if (row.seq <= syncedSeq) {
                         continue;
                     }
-                    if (!existingIds.contains(row.id)) {
-                        existingIds.add(row.id);
+                    if (existingIds.add(row.id)) {
                         newLines.add(MiniJson.oneLine(row.driveLine));
                     }
                     if (row.seq > dayMaxSeq) {
@@ -339,7 +497,11 @@ public final class GoogleDriveSink implements StorageSink {
                 }
 
                 boolean appendedAny = !newLines.isEmpty();
-                String updatedJsonl = DriveRules.mergeJsonlById(cachedJsonl, newLines);
+                boolean skipWriteCache = loadedFromDisk && !appendedAny && created == 1;
+                String updatedJsonl = skipWriteCache
+                        ? cachedJsonl
+                        : DriveRules.mergeJsonlById(cachedJsonl, newLines);
+
                 if (appendedAny || created == 0) {
                     byte[] payload = updatedJsonl.getBytes(StandardCharsets.UTF_8);
                     String mime = DriveRules.mime(fileName);
@@ -360,6 +522,7 @@ public final class GoogleDriveSink implements StorageSink {
                                             ? Collections.<String>emptyList()
                                             : Arrays.asList(updatedJsonl.split("\\r?\\n"));
                                     updatedJsonl = DriveRules.mergeJsonlById(remoteJsonl, localLines);
+                                    existingIds.addAll(DriveRules.extractJsonlIds(remoteJsonl));
                                     payload = updatedJsonl.getBytes(StandardCharsets.UTF_8);
                                     String session = client.startUpdate(fileId, mime, payload.length);
                                     putBytesFully(client, session, payload);
@@ -379,9 +542,23 @@ public final class GoogleDriveSink implements StorageSink {
 
                 synchronized (Config.DRIVE_STATE_LOCK) {
                     if (Config.driveAccountEpoch() != epoch) {
+                        dayIdCache.clear();
                         return new SinkResult(0, 0L, false);
                     }
-                    db.upsertDayFile(dayKey, fileId, created, updatedJsonl, dayMaxSeq);
+                    if (!skipWriteCache) {
+                        try {
+                            db.upsertDayFile(dayKey, fileId, created, updatedJsonl, dayMaxSeq);
+                        } catch (IOException ioe) {
+                            dayIdCache.remove(dayKey);
+                            throw new CacheIoException("CACHE_IO: " + ioe.getMessage(), ioe);
+                        }
+                    } else if (!(df != null && dayMaxSeq == syncedSeq && loadedFromDisk)) {
+                        db.updateDayFileSeq(dayKey, fileId, created, dayMaxSeq);
+                    }
+                    if (dayIdCache.size() >= MAX_DAY_ID_CACHE_ENTRIES && !dayIdCache.containsKey(dayKey)) {
+                        dayIdCache.clear();
+                    }
+                    dayIdCache.put(dayKey, existingIds);
                 }
                 if (dayMaxSeq > maxSeq) {
                     maxSeq = dayMaxSeq;
@@ -390,6 +567,7 @@ public final class GoogleDriveSink implements StorageSink {
 
             synchronized (Config.DRIVE_STATE_LOCK) {
                 if (Config.driveAccountEpoch() != epoch) {
+                    dayIdCache.clear();
                     return new SinkResult(0, 0L, false);
                 }
                 if (maxSeq > 0L) {
@@ -397,6 +575,7 @@ public final class GoogleDriveSink implements StorageSink {
                 }
                 Config.setLastDriveFlushMs(c, System.currentTimeMillis());
             }
+            pullRemoteOverridesIfDue(c, false);
             return new SinkResult(totalDelivered, maxSeq, false);
         } catch (DriveException e) {
             if (e.isNotFound()) {
@@ -411,17 +590,15 @@ public final class GoogleDriveSink implements StorageSink {
     }
 
     private static void enqueueAudioMetaEvent(
-            Context c,
-            OutboxStore db,
-            OutboxStore.AudioUploadRow row,
-            String driveRelPath,
-            boolean encrypted) {
+            Context c, OutboxStore db, OutboxStore.AudioUploadRow row,
+            String driveRelPath, boolean encrypted) {
         boolean mask = Config.maskSensitive(c);
         String outRelPath = mask ? Masker.maskText(row.relPath) : row.relPath;
-        String outDrivePath = mask ? Masker.maskText(driveRelPath) : driveRelPath;
+        String outBodyPath = mask ? Masker.maskText(driveRelPath) : driveRelPath;
         Map<String, Object> audioInfo = new LinkedHashMap<String, Object>();
         audioInfo.put("rel_path", outRelPath);
-        audioInfo.put("drive_rel_path", outDrivePath);
+        // Keep drive_rel_path unmasked inside encrypted audio_meta so it matches the real Drive object path.
+        audioInfo.put("drive_rel_path", driveRelPath);
         audioInfo.put("size_bytes", Long.valueOf(row.size));
         audioInfo.put("mtime_ms", Long.valueOf(row.mtimeMs));
         audioInfo.put("encrypted", Boolean.valueOf(encrypted));
@@ -436,7 +613,7 @@ public final class GoogleDriveSink implements StorageSink {
         String canonical = EventRules.canonicalIdentityAudio(row.docUri, row.size, row.mtimeMs);
         boolean inserted = db.enqueueBuiltEvent(
                 c, row.mtimeMs, "audio_meta", "", "Recordings", "recordings", "service",
-                "", "", extractFileName(outRelPath), outDrivePath, "system", canonical, extra);
+                "", "", extractFileName(outRelPath), outBodyPath, "system", canonical, extra);
         if (inserted) {
             SinkDispatcher.onEventQueued(c);
         }

@@ -60,6 +60,22 @@ public final class DriveClient {
         }
     }
 
+    public static final class FileMeta {
+        public final String id;
+        public final String modifiedTime;
+        public final String version;
+        public final long size;
+        public final boolean trashed;
+
+        public FileMeta(String id, String modifiedTime, String version, long size, boolean trashed) {
+            this.id = id;
+            this.modifiedTime = modifiedTime;
+            this.version = version;
+            this.size = size;
+            this.trashed = trashed;
+        }
+    }
+
     public DriveClient(String refreshToken, String clientId) {
         this(DEFAULT_API_BASE, DEFAULT_TOKEN_URL, refreshToken, clientId, "");
     }
@@ -207,6 +223,23 @@ public final class DriveClient {
                 throw e;
             }
         }
+    }
+
+    public FileMeta getFileMeta(String fileId) throws IOException {
+        String safeId = requireSafeFileId(fileId);
+        String path = "/drive/v3/files/" + urlEnc(safeId) + "?fields="
+                + urlEnc("id,modifiedTime,version,size,trashed");
+        Reply r = call("GET", path, null);
+        Map<String, Object> obj = parseObjectSafe(r.body);
+        if (obj == null) {
+            throw new DriveException(500, "invalid file metadata JSON", 0L);
+        }
+        String id = MiniJson.str(obj, "id", safeId);
+        String modifiedTime = MiniJson.str(obj, "modifiedTime", "");
+        String version = extractStringOrNumber(obj, "version");
+        long size = extractLong(obj, "size");
+        boolean trashed = MiniJson.bool(obj, "trashed", false);
+        return new FileMeta(id, modifiedTime, version, size, trashed);
     }
 
     public byte[] downloadFile(String fileId) throws IOException {
@@ -566,6 +599,32 @@ public final class DriveClient {
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    private static String extractStringOrNumber(Map<String, Object> obj, String key) {
+        Object v = obj.get(key);
+        if (v instanceof String) {
+            return (String) v;
+        }
+        if (v instanceof Number) {
+            return v.toString();
+        }
+        return "";
+    }
+
+    private static long extractLong(Map<String, Object> obj, String key) {
+        Object v = obj.get(key);
+        if (v instanceof Number) {
+            return ((Number) v).longValue();
+        }
+        if (v instanceof String) {
+            try {
+                return Long.parseLong(((String) v).trim());
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
+        return 0L;
     }
 
     private static String extractErrorReason(String body, String fallback) {

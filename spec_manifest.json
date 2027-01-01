@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "contract": "contracts/naru_contract.json",
+  "file_budgets": {
+    "src/io/github/nowwcastle/naru/MainActivity.java": 750,
+    "src/io/github/nowwcastle/naru/OutboxStore.java": 1250,
+    "drive_kit/tools/naru_read.py": 1450,
+    "tools/verify_loop.py": 250
+  },
+  "pure_java_core": [
+    "MiniJson.java",
+    "Crypto.java",
+    "Masker.java",
+    "EventRules.java",
+    "DriveRules.java",
+    "DriveException.java",
+    "DriveClient.java",
+    "OAuthPkce.java",
+    "WebhookClient.java"
+  ],
+  "invariants": [
+    {
+      "id": "INV-KAY-ADAPTER-COMPAT",
+      "wave": 0,
+      "kind": "python",
+      "target": "tests.test_kay_compat",
+      "min_tests": 3,
+      "require_zero_skip": true
+    },
+    {
+      "id": "INV-CRYPTO-INTEROP",
+      "wave": 0,
+      "kind": "python",
+      "target": "tests.test_crypto_interop",
+      "min_tests": 1,
+      "require_zero_skip": true
+    },
+    {
+      "id": "INV-HYGIENE",
+      "wave": 0,
+      "kind": "python",
+      "target": "tests.test_repo_hygiene",
+      "min_tests": 3,
+      "require_zero_skip": true
+    },
+    {
+      "id": "INV-READER-CORE",
+      "wave": 0,
+      "kind": "python",
+      "target": "tests.test_naru_read",
+      "min_tests": 10,
+      "require_zero_skip": true
+    },
+    {
+      "id": "INV-JAVA-CORE",
+      "wave": 0,
+      "kind": "java_all",
+      "min_tests": 4,
+      "require_zero_skip": true
+    },
+    {
+      "id": "INV-MUTATION-CRYPTO-AAD",
+      "wave": 0,
+      "kind": "mutation",
+      "file": "drive_kit/tools/naru_read.py",
+      "anchor": "AESGCM(k_enc).decrypt(nonce, ct, f\"naru:v1:{event_id}:{ts_ms}\"",
+      "replace": "AESGCM(k_enc).decrypt(nonce, ct, f\"naru:v2:{event_id}:{ts_ms}\"",
+      "test_cmd": ["python", "-m", "unittest", "tests.test_kay_compat.KayAdapterCompatTests.test_query_json_stays_flat_ndjson_non_tty"]
+    }
+  ]
+}

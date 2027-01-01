@@ -3,16 +3,11 @@ package io.github.nowwcastle.naru;
 import android.content.Context;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Optional StorageSink for Standard JSON / Discord / Slack webhooks.
- * Filters by app & primary-tag sets, forces Masker sanitization, decrypts encrypted
- * outbox rows in memory before posting, and advances sink_cursors['webhook'] per
- * successfully delivered HTTP POST sub-batch.
- */
 public final class WebhookSink implements StorageSink {
 
     private static final int DISCORD_SLACK_SUBBATCH = 10;
@@ -50,6 +45,7 @@ public final class WebhookSink implements StorageSink {
                 ? rows.size() : DISCORD_SLACK_SUBBATCH;
 
         List<WebhookClient.WebhookEvent> chunk = new ArrayList<WebhookClient.WebhookEvent>();
+        int chunkChars = 0;
         long chunkMaxSeq = 0L;
         long pendingCommitSeq = 0L;
 
@@ -66,24 +62,35 @@ public final class WebhookSink implements StorageSink {
             }
             WebhookClient.WebhookEvent ev = toWebhookEvent(c, row);
             if (ev == null) {
-                // Skip undecryptable rows (e.g. rotated NARU_KEY) rather than emitting blank shells.
                 if (chunk.isEmpty()) {
                     db.advanceSinkCursor(id(), chunkMaxSeq);
                     lastSeq = Math.max(lastSeq, chunkMaxSeq);
                 }
                 continue;
             }
-            if (preset != WebhookClient.WebhookPreset.STANDARD && !chunk.isEmpty()) {
-                List<WebhookClient.WebhookEvent> probe = new ArrayList<WebhookClient.WebhookEvent>(chunk);
-                probe.add(ev);
-                if (chunk.size() >= chunkLimit
-                        || WebhookClient.formatBatches(preset, probe, 0L).size() > 1) {
-                    sendSubBatchWithRetry(url, preset, chunk);
-                    delivered += chunk.size();
-                    db.advanceSinkCursor(id(), pendingCommitSeq);
-                    lastSeq = Math.max(lastSeq, pendingCommitSeq);
-                    chunk.clear();
+            if (preset != WebhookClient.WebhookPreset.STANDARD) {
+                int lineLen = WebhookClient.formatTextLine(ev).length();
+                if (!chunk.isEmpty()) {
+                    int nextChars = chunkChars + 1 + lineLen;
+                    if (chunk.size() >= chunkLimit
+                            || lineLen > WebhookClient.MAX_MESSAGE_CHARS
+                            || nextChars > WebhookClient.MAX_MESSAGE_CHARS) {
+                        sendSubBatchWithRetry(url, preset, chunk);
+                        delivered += chunk.size();
+                        db.advanceSinkCursor(id(), pendingCommitSeq);
+                        lastSeq = Math.max(lastSeq, pendingCommitSeq);
+                        chunk.clear();
+                        chunkChars = 0;
+                    }
                 }
+                if (lineLen > WebhookClient.MAX_MESSAGE_CHARS) {
+                    sendSubBatchWithRetry(url, preset, Collections.singletonList(ev));
+                    delivered += 1;
+                    db.advanceSinkCursor(id(), chunkMaxSeq);
+                    lastSeq = Math.max(lastSeq, chunkMaxSeq);
+                    continue;
+                }
+                chunkChars = chunk.isEmpty() ? lineLen : (chunkChars + 1 + lineLen);
             }
             chunk.add(ev);
             pendingCommitSeq = chunkMaxSeq;
@@ -149,6 +156,9 @@ public final class WebhookSink implements StorageSink {
     }
 
     private static WebhookClient.WebhookEvent toWebhookEvent(Context c, OutboxStore.EventRow row) {
+        if (row.payloadJson == null || row.payloadJson.trim().isEmpty()) {
+            return null;
+        }
         Map<String, Object> m = null;
         try {
             Map<String, Object> parsed = MiniJson.parseObject(row.payloadJson);

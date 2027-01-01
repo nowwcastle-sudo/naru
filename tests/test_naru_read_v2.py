@@ -1,0 +1,481 @@
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import hmac
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = REPO_ROOT / "drive_kit" / "tools" / "naru_read.py"
+TOOLS_DIR = SCRIPT.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import naru_read  # noqa: E402
+
+
+def _make_key(seed: int = 7) -> tuple[str, bytes, bytes, bytes]:
+    mk = bytes(((i * 31 + seed) & 0xFF) for i in range(32))
+    return naru_read.format_naru_key(mk), mk, *naru_read.derive_subkeys(mk)
+
+
+def _run_cli(
+    args: list[str],
+    key: str | None = None,
+    keyring: str | None = None,
+    stdin_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    if key is None:
+        env.pop("NARU_KEY", None)
+    else:
+        env["NARU_KEY"] = key
+    if keyring is None:
+        env.pop("NARU_KEYRING", None)
+    else:
+        env["NARU_KEYRING"] = keyring
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        input=stdin_text,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        check=False,
+    )
+
+
+def _write_encrypted_event(
+    path: Path,
+    k_enc: bytes,
+    k_mac: bytes,
+    ev_seed: str,
+    ts_ms: int,
+    *,
+    kind: str = "noti",
+    pkg: str = "com.example.app",
+    app: str = "Example",
+    channel_id: str = "general",
+    sender: str = "Bot",
+    title: str = "Title",
+    body: str = "Body",
+    tag: str = "unclassified",
+    extra: dict | None = None,
+) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    iso = dt.datetime.fromtimestamp(ts_ms / 1000.0, tz=dt.timezone(dt.timedelta(hours=9))).isoformat()
+    inner: dict = {
+        "ts_ms": ts_ms,
+        "iso_time": iso,
+        "kind": kind,
+        "pkg": pkg,
+        "app": app,
+        "channel_id": channel_id,
+        "category": "msg",
+        "sender": sender,
+        "title": title,
+        "body": body,
+        "tag": tag,
+        "masked": False,
+    }
+    if extra:
+        inner.update(extra)
+    eid = naru_read.compute_event_id(ev_seed, k_mac)
+    line = naru_read.encrypt_line(inner, eid, k_enc)
+    with path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(line + "\n")
+    return eid
+
+
+class NaruReadV2Tests(unittest.TestCase):
+    def test_agent_envelope_and_structured_error_keep_naru_key_substring(self) -> None:
+        key_str, _, k_enc, k_mac = _make_key(11)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            day = root / "2026-12" / "events" / "2026-12-20.jsonl"
+            _write_encrypted_event(day, k_enc, k_mac, "e1", 1797724800000, title="Hello", body="World")
+
+            # Missing key under --agent -> structured stderr JSON containing NARU_KEY
+            res_err = _run_cli(["--agent", "query", "--root", str(root), "--no-cache"], key=None)
+            self.assertEqual(res_err.returncode, 1)
+            self.assertIn("NARU_KEY", res_err.stderr)
+            err_obj = json.loads(res_err.stderr.strip())
+            self.assertFalse(err_obj["ok"])
+            self.assertEqual(err_obj["error"]["code"], "KEY_ERROR")
+            self.assertIn("NARU_KEY", err_obj["error"]["message"])
+            self.assertTrue(err_obj["error"]["next_action"])
+
+            # Valid key with subcommand --agent -> envelope stdout
+            res_ok = _run_cli(["query", "--root", str(root), "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            env_obj = json.loads(res_ok.stdout.strip())
+            self.assertTrue(env_obj["ok"])
+            self.assertFalse(env_obj["truncated"])
+            self.assertIsNone(env_obj["next_cursor"])
+            self.assertEqual(len(env_obj["data"]), 1)
+            ev = env_obj["data"][0]
+            self.assertEqual(ev["tag_device"], "unclassified")
+            self.assertEqual(ev["tag_effective"], "unclassified")
+            self.assertEqual(ev["tag_source"], "tag_device")
+            self.assertEqual(ev["tag"], "unclassified")
+
+    def test_query_cursor_fields_max_body_and_output_bytes(self) -> None:
+        key_str, _, k_enc, k_mac = _make_key(13)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            day = root / "2026-12" / "events" / "2026-12-21.jsonl"
+            ids = []
+            base_ts = 1797811200000
+            for i in range(4):
+                ids.append(
+                    _write_encrypted_event(
+                        day, k_enc, k_mac, f"cur-{i}", base_ts + i * 1000,
+                        title=f"Msg {i}", body="X" * 200,
+                    )
+                )
+
+            # Page 1: limit 2, fields, max-body-chars 20
+            p1 = _run_cli(
+                [
+                    "query", "--root", str(root), "--agent", "--no-cache",
+                    "--limit", "2", "--fields", "id,ts_ms,body", "--max-body-chars", "20",
+                ],
+                key=key_str,
+            )
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            e1 = json.loads(p1.stdout.strip())
+            self.assertTrue(e1["truncated"])
+            self.assertIsNotNone(e1["next_cursor"])
+            self.assertEqual([r["id"] for r in e1["data"]], ids[:2])
+            self.assertEqual(set(e1["data"][0].keys()), {"id", "ts_ms", "body"})
+            self.assertEqual(len(e1["data"][0]["body"]), 20)
+
+            # Page 2: resume from next_cursor
+            p2 = _run_cli(
+                [
+                    "query", "--root", str(root), "--agent", "--no-cache",
+                    "--cursor", e1["next_cursor"], "--limit", "5", "--fields", "id,ts_ms",
+                ],
+                key=key_str,
+            )
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            e2 = json.loads(p2.stdout.strip())
+            self.assertFalse(e2["truncated"])
+            self.assertIsNone(e2["next_cursor"])
+            self.assertEqual([r["id"] for r in e2["data"]], ids[2:])
+
+            # Byte cap forces truncation with cursor
+            pb = _run_cli(
+                [
+                    "query", "--root", str(root), "--agent", "--no-cache",
+                    "--max-output-bytes", "320",
+                ],
+                key=key_str,
+            )
+            self.assertEqual(pb.returncode, 0, pb.stderr)
+            eb = json.loads(pb.stdout.strip())
+            self.assertTrue(eb["truncated"])
+            self.assertLess(len(eb["data"]), 4)
+            self.assertIsNotNone(eb["next_cursor"])
+
+    def test_cluster_groups_numeric_senders_and_links_feedback(self) -> None:
+        key_str, _, k_enc, k_mac = _make_key(17)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            day = root / "2026-12" / "events" / "2026-12-22.jsonl"
+            base_ts = 1797897600000
+            _write_encrypted_event(
+                day, k_enc, k_mac, "c1", base_ts,
+                pkg="com.bank.card", channel_id="alerts", sender="1588-0001",
+                title="Alert 1", body="A" * 200,
+            )
+            _write_encrypted_event(
+                day, k_enc, k_mac, "c2", base_ts + 1000,
+                pkg="com.bank.card", channel_id="alerts", sender="1588-0002",
+                title="Alert 2", body="B" * 200,
+            )
+            _write_encrypted_event(
+                day, k_enc, k_mac, "c3", base_ts + 2000,
+                pkg="com.bank.card", channel_id="alerts", sender="1588-0003",
+                title="Alert 3", body="C" * 200,
+            )
+            fb_id = _write_encrypted_event(
+                day, k_enc, k_mac, "fb-c", base_ts + 3000,
+                kind="tag_feedback", pkg="com.bank.card", channel_id="alerts", sender="1588-0001",
+                tag="payment", extra={"feedback": {"pkg": "com.bank.card", "channel_id": "alerts", "assigned_tag": "payment"}},
+            )
+            _write_encrypted_event(
+                day, k_enc, k_mac, "c4", base_ts + 4000,
+                pkg="com.other.app", channel_id="news", sender="Digest",
+                title="Digest", body="Daily news",
+            )
+
+            res = _run_cli(["cluster", "--root", str(root), "--tag", "unclassified", "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            env_obj = json.loads(res.stdout.strip())
+            self.assertTrue(env_obj["ok"])
+            self.assertEqual(len(env_obj["data"]), 2)
+            top = env_obj["data"][0]
+            self.assertEqual(top["pkg"], "com.bank.card")
+            self.assertEqual(top["sender_shape"], "<NUM>")
+            self.assertEqual(top["count"], 3)
+            self.assertEqual(top["suggested_scope"], "channel_any_sender")
+            self.assertLessEqual(len(top["sample_titles"]), 2)
+            self.assertLessEqual(len(top["sample_bodies"]), 2)
+            self.assertTrue(all(len(b) <= 120 for b in top["sample_bodies"]))
+            self.assertEqual(top["pending_feedback_ids"], [fb_id])
+
+    def test_specificity_precedence_batch_dedup_list_delete_and_in_place_projection(self) -> None:
+        key_str, _, k_enc, k_mac = _make_key(19)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            day = root / "2026-12" / "events" / "2026-12-23.jsonl"
+            base_ts = 1797984000000
+            _write_encrypted_event(
+                day, k_enc, k_mac, "sp-exact", base_ts,
+                pkg="com.shop.app", channel_id="orders", sender="ShipBot",
+                title="Shipped", body="Parcel on the way",
+            )
+            _write_encrypted_event(
+                day, k_enc, k_mac, "sp-ch", base_ts + 1000,
+                pkg="com.shop.app", channel_id="orders", sender="OtherBot",
+                title="Order update", body="Packed",
+            )
+            _write_encrypted_event(
+                day, k_enc, k_mac, "sp-pkg", base_ts + 2000,
+                pkg="com.shop.app", channel_id="deals", sender="Ads",
+                title="Flash", body="Coupon inside",
+            )
+            _write_encrypted_event(
+                day, k_enc, k_mac, "sp-contains", base_ts + 3000,
+                pkg="com.misc.app", channel_id="misc", sender="Info",
+                title="Notice", body="VIP lounge access",
+            )
+            _write_encrypted_event(
+                day, k_enc, k_mac, "sp-regex", base_ts + 4000,
+                pkg="com.misc.app", channel_id="misc", sender="RegexInfo",
+                title="Notice", body="Code 123456 issued",
+            )
+
+            # Intentionally insert broad pkg_any rule AFTER exact rule + duplicate + invalid tag test
+            batch = [
+                {"tag": "delivery", "pkg": "com.shop.app", "channel_id": "orders", "sender": "ShipBot"},
+                {"tag": "system", "pkg": "com.shop.app", "channel_id": "orders", "sender": "*"},
+                {"tag": "promo", "pkg": "com.shop.app"},
+                {"tag": "promo", "pkg": "com.shop.app"},  # duplicate -> deduplicated
+                {"tag": "chat", "contains": "VIP lounge"},
+                {"tag": "otp", "pattern": r"Code\s+\d{6}"},
+                {"tag": "otp", "pkg": "com.misc.app", "contains": "VIP lounge"},  # wait, tests contains vs regex
+            ]
+            # Remove the conflicting last item to verify clean contains > regex on separate event
+            batch.pop()
+            # Add regex that ALSO matches VIP lounge to verify contains beats regex
+            batch.append({"tag": "promo", "pattern": "VIP lounge"})
+
+            res_apply = _run_cli(
+                ["apply-rules", "--root", str(root), "--batch", "-", "--agent"],
+                key=key_str, stdin_text=json.dumps(batch),
+            )
+            self.assertEqual(res_apply.returncode, 0, res_apply.stderr)
+            app_env = json.loads(res_apply.stdout.strip())
+            self.assertTrue(app_env["ok"])
+            self.assertEqual(app_env["data"]["rules_deduplicated"], 1)
+
+            # Verify phone_overrides.json.naru created with non-regex, non-contains entries only
+            po_path = root / "rules" / "phone_overrides.json.naru"
+            self.assertTrue(po_path.is_file())
+            inode_before = po_path.stat().st_ino
+            po_inner = naru_read.load_phone_overrides(root, [k_enc])
+            assert po_inner is not None
+            self.assertEqual(po_inner["rev"], 1)
+            po_keys = {e["k"] for e in po_inner["entries"]}
+            self.assertEqual(
+                po_keys,
+                {"com.shop.app|orders|ShipBot", "com.shop.app|orders|*", "com.shop.app|*|*"},
+            )
+            self.assertTrue(all(e["d"] is False for e in po_inner["entries"]))
+
+            # Verify specificity precedence on query
+            rq = _run_cli(["query", "--root", str(root), "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(rq.returncode, 0, rq.stderr)
+            rows = json.loads(rq.stdout.strip())["data"]
+            self.assertEqual(rows[0]["tag_effective"], "delivery")
+            self.assertEqual(rows[0]["tag_source"], "exact")
+            self.assertEqual(rows[1]["tag_effective"], "system")
+            self.assertEqual(rows[1]["tag_source"], "channel_any_sender")
+            self.assertEqual(rows[2]["tag_effective"], "promo")
+            self.assertEqual(rows[2]["tag_source"], "pkg_any")
+            self.assertEqual(rows[3]["tag_effective"], "chat")
+            self.assertEqual(rows[3]["tag_source"], "contains")
+            self.assertEqual(rows[4]["tag_effective"], "otp")
+            self.assertEqual(rows[4]["tag_source"], "regex")
+
+            # list-rules
+            rl = _run_cli(["list-rules", "--root", str(root), "--agent"], key=key_str)
+            self.assertEqual(rl.returncode, 0, rl.stderr)
+            listed = json.loads(rl.stdout.strip())["data"]
+            self.assertEqual(len(listed), 6)
+
+            # delete-rule preserves inode via r+b in-place write and bumps rev
+            exact_id = next(r["id"] for r in listed if r["specificity"] == "exact")
+            rd = _run_cli(["delete-rule", "--root", str(root), "--id", exact_id, "--agent"], key=key_str)
+            self.assertEqual(rd.returncode, 0, rd.stderr)
+            del_data = json.loads(rd.stdout.strip())["data"]
+            self.assertTrue(del_data["phone_overrides"]["in_place"])
+            self.assertEqual(del_data["phone_overrides"]["rev"], 2)
+            self.assertEqual(po_path.stat().st_ino, inode_before)
+            po_after = naru_read.load_phone_overrides(root, [k_enc])
+            assert po_after is not None
+            self.assertNotIn("com.shop.app|orders|ShipBot", {e["k"] for e in po_after["entries"]})
+
+            # Invalid tag rejected
+            r_bad_tag = _run_cli(
+                ["add-rule", "--root", str(root), "--tag", "BAD TAG!", "--pkg", "com.x", "--agent"],
+                key=key_str,
+            )
+            self.assertEqual(r_bad_tag.returncode, 2)
+
+    def test_protected_app_guard(self) -> None:
+        key_str, _, _, _ = _make_key(23)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for pkg, ch, sender in (
+                ("com.samsung.android.messaging", "sms", "*"),
+                ("com.google.android.apps.messaging", "", ""),
+                ("com.android.mms", "", ""),
+                ("com.android.phone", "", ""),
+                ("com.android.server.telecom", "", ""),
+                ("", "sms", "*"),
+            ):
+                with self.subTest(pkg=pkg, ch=ch, sender=sender):
+                    cmd = ["add-rule", "--root", str(root), "--tag", "ignore", "--agent"]
+                    if pkg:
+                        cmd += ["--pkg", pkg]
+                    if ch:
+                        cmd += ["--channel", ch]
+                    if sender:
+                        cmd += ["--sender", sender]
+                    res = _run_cli(cmd, key=key_str)
+                    self.assertEqual(res.returncode, 2, res.stderr)
+                    err = json.loads(res.stderr.strip())
+                    self.assertEqual(err["error"]["code"], "VALIDATION_ERROR")
+
+            # Explicit --approve-ignore succeeds
+            res_ok = _run_cli(
+                [
+                    "add-rule", "--root", str(root), "--tag", "ignore",
+                    "--pkg", "com.android.mms", "--approve-ignore", "--agent",
+                ],
+                key=key_str,
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+    def test_doctor_kfp_and_schema(self) -> None:
+        key_str, mk, k_enc, k_mac = _make_key(29)
+        expected_kfp = hmac.new(mk, b"naru:kfp:v1", hashlib.sha256).hexdigest()[:8]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            day = root / "2026-12" / "events" / "2026-12-24.jsonl"
+            _write_encrypted_event(day, k_enc, k_mac, "doc-1", 1798070400000)
+
+            r_doc = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(r_doc.returncode, 0, r_doc.stderr)
+            self.assertNotIn(key_str, r_doc.stdout)
+            data = json.loads(r_doc.stdout.strip())["data"]
+            self.assertTrue(data["key_valid"])
+            self.assertEqual(data["kfp"], expected_kfp)
+            self.assertEqual(data["archive_days"], 1)
+
+            r_schema = _run_cli(["--schema"])
+            self.assertEqual(r_schema.returncode, 0, r_schema.stderr)
+            schema = json.loads(r_schema.stdout.strip())
+            self.assertEqual(schema["schema_version"], 2)
+            self.assertIn("cluster", schema["commands"])
+            self.assertIn("apply-rules", schema["commands"])
+            self.assertEqual(schema["specificity_precedence"][0], "user_pin")
+
+    def test_keyring_rotation_decrypts_old_and_new(self) -> None:
+        old_str, _, old_enc, old_mac = _make_key(31)
+        new_str, _, new_enc, new_mac = _make_key(37)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            day = root / "2026-12" / "events" / "2026-12-25.jsonl"
+            _write_encrypted_event(day, old_enc, old_mac, "old-1", 1798156800000, title="Old")
+            _write_encrypted_event(day, new_enc, new_mac, "new-1", 1798156801000, title="New")
+
+            # Without keyring -> fails on old event
+            r_fail = _run_cli(["query", "--root", str(root), "--agent", "--no-cache"], key=new_str)
+            self.assertNotEqual(r_fail.returncode, 0)
+
+            # With NARU_KEYRING -> decrypts both
+            r_ok = _run_cli(
+                ["query", "--root", str(root), "--agent", "--no-cache"],
+                key=new_str, keyring=old_str,
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            rows = json.loads(r_ok.stdout.strip())["data"]
+            self.assertEqual([r["title"] for r in rows], ["Old", "New"])
+
+    def test_retroactive_refuses_today_unless_force_today(self) -> None:
+        key_str, _, k_enc, k_mac = _make_key(41)
+        today = dt.datetime.now().astimezone().date()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            today_path = root / today.strftime("%Y-%m") / "events" / f"{today.isoformat()}.jsonl"
+            ts_ms = int(dt.datetime(today.year, today.month, today.day, 10, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+            _write_encrypted_event(
+                today_path, k_enc, k_mac, "today-1", ts_ms,
+                pkg="com.bank.today", channel_id="alerts", sender="Card", tag="unclassified",
+            )
+
+            r_refuse = _run_cli(
+                [
+                    "add-rule", "--root", str(root), "--tag", "payment",
+                    "--pkg", "com.bank.today", "--retroactive", "--agent",
+                ],
+                key=key_str,
+            )
+            self.assertEqual(r_refuse.returncode, 2)
+
+            r_force = _run_cli(
+                [
+                    "add-rule", "--root", str(root), "--tag", "payment",
+                    "--pkg", "com.bank.today", "--retroactive", "--force-today", "--agent",
+                ],
+                key=key_str,
+            )
+            self.assertEqual(r_force.returncode, 0, r_force.stderr)
+            data = json.loads(r_force.stdout.strip())["data"]
+            self.assertEqual(data["updated_events"], 1)
+            self.assertEqual(data["updated_files"], 1)
+
+    def test_canonical_group_key_and_non_pii_cache(self) -> None:
+        self.assertEqual(naru_read.sanitize_key_part(" a|b "), "a_b")
+        self.assertEqual(naru_read.normalized_group_key("com.a", "ch|1", "s|2"), "com.a|ch_1|s_2")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "meta.sqlite"
+            orig_fn = naru_read._cache_db_path
+            naru_read._cache_db_path = lambda: cache_file
+            try:
+                day_file = Path(tmp) / "2026-12-26.jsonl"
+                day_file.write_text("{}\n", encoding="utf-8")
+                self.assertFalse(naru_read._update_day_cache(day_file, 1, no_cache=False))
+                self.assertTrue(naru_read._update_day_cache(day_file, 1, no_cache=False))
+                conn = sqlite3.connect(str(cache_file))
+                cols = [row[1] for row in conn.execute("PRAGMA table_info(day_meta)").fetchall()]
+                conn.close()
+                self.assertEqual(cols, ["day", "sha8", "mtime_ns", "size_bytes", "event_count"])
+            finally:
+                naru_read._cache_db_path = orig_fn
+
+
+if __name__ == "__main__":
+    unittest.main()

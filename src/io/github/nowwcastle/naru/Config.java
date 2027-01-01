@@ -8,18 +8,33 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
-/**
- * Thread-safe MODE_PRIVATE SharedPreferences configuration for Naru v2.0.
- */
 public final class Config {
 
     public static final String PREFS_NAME = "naru_prefs";
+
+    public static final String ERR_NONE = "NONE";
+    public static final String ERR_AUTH_401 = "AUTH_401";
+    public static final String ERR_SCOPE_403_404 = "SCOPE_403_404";
+    public static final String ERR_RATE_429 = "RATE_429";
+    public static final String ERR_NET_IO = "NET_IO";
+    public static final String ERR_CACHE_IO = "CACHE_IO";
+    public static final String ERR_SERVER_5XX = "SERVER_5XX";
+
+    public static final String OVR_OK = "OK";
+    public static final String OVR_NOT_MODIFIED = "NOT_MODIFIED";
+    public static final String OVR_KEY_MISMATCH = "KEY_MISMATCH";
+    public static final String OVR_SCHEMA_REJECTED = "SCHEMA_REJECTED";
+    public static final String OVR_UNAVAILABLE = "UNAVAILABLE";
 
     private static final String K_ENABLED = "enabled";
     private static final String K_NOTI_ENABLED = "noti_enabled";
@@ -47,6 +62,17 @@ public final class Config {
     private static final String K_DRIVE_KIT_VER = "drive_kit_version";
     private static final String K_LAST_DRIVE_FLUSH_MS = "last_drive_flush_ms";
 
+    private static final String K_LAST_DRIVE_OK_MS = "last_drive_ok_ms";
+    private static final String K_LAST_DRIVE_ERROR_CODE = "last_drive_error_code";
+    private static final String K_LAST_DRIVE_ERROR_MSG = "last_drive_error_msg";
+    private static final String K_LAST_DRIVE_ERROR_MS = "last_drive_error_ms";
+    private static final String K_DRIVE_ERROR_STREAK = "drive_error_streak";
+    private static final String K_OVERRIDES_STATUS = "overrides_status";
+    private static final String K_OVERRIDES_REV = "overrides_rev";
+    private static final String K_OVERRIDES_FILE_ID = "overrides_file_id";
+    private static final String K_LAST_OVERRIDES_CHECK_MS = "last_overrides_check_ms";
+    private static final String K_OVERRIDES_MODIFIED_TIME = "overrides_modified_time";
+
     private static final String K_SAF_TREE_URI = "saf_tree_uri";
     private static final String K_SAF_TREE_LABEL = "saf_tree_label";
     private static final String K_AUDIO_SINCE_MS = "audio_since_ms";
@@ -64,6 +90,9 @@ public final class Config {
     public static final String THEME_SYSTEM = "system";
     public static final String THEME_DARK = "dark";
     public static final String THEME_LIGHT = "light";
+
+    private static final int MAX_ERROR_MSG_CHARS = 240;
+    private static final Pattern TAG_PATTERN = Pattern.compile("^[a-z0-9_-]{1,32}$");
 
     private static final Object KEY_LOCK = new Object();
     static final Object DRIVE_STATE_LOCK = new Object();
@@ -95,9 +124,7 @@ public final class Config {
         boolean found = false;
         try {
             Context app = c.getApplicationContext();
-            PackageManager pm = app.getPackageManager();
-            String pkg = app.getPackageName();
-            PackageInfo pi = getPackageInfoWithPermissions(pm, pkg);
+            PackageInfo pi = getPackageInfoWithPermissions(app.getPackageManager(), app.getPackageName());
             String[] perms = pi == null ? null : pi.requestedPermissions;
             if (perms != null) {
                 for (String p : perms) {
@@ -122,6 +149,23 @@ public final class Config {
                     PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS));
         }
         return pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String getAppVersionName(Context c) {
+        try {
+            Context app = c.getApplicationContext();
+            PackageManager pm = app.getPackageManager();
+            PackageInfo pi = Build.VERSION.SDK_INT >= 33
+                    ? pm.getPackageInfo(app.getPackageName(), PackageManager.PackageInfoFlags.of(0))
+                    : pm.getPackageInfo(app.getPackageName(), 0);
+            if (pi != null && pi.versionName != null && !pi.versionName.trim().isEmpty()) {
+                return pi.versionName.trim();
+            }
+        } catch (Exception ignored) {
+            return "unknown";
+        }
+        return "unknown";
     }
 
     public static boolean enabled(Context c) {
@@ -198,14 +242,6 @@ public final class Config {
         return prefs(c).getString(K_NARU_KEY, "");
     }
 
-    public static boolean hasValidNaruKey(Context c) {
-        return Crypto.isValidKey(getNaruKey(c));
-    }
-
-    /**
-     * Thread-safe lazy initialization of NARU_KEY. Generates and commits synchronously
-     * so pre-Step-3 notifications never fail or fall back to plaintext.
-     */
     public static String ensureNaruKey(Context c) {
         synchronized (KEY_LOCK) {
             SharedPreferences p = prefs(c);
@@ -311,10 +347,6 @@ public final class Config {
         return BuildConfig.DEFAULT_OAUTH_CLIENT_ID == null ? "" : BuildConfig.DEFAULT_OAUTH_CLIENT_ID.trim();
     }
 
-    public static void savePkcePending(Context c, String verifier, String state, String clientId) {
-        savePkcePending(c, verifier, state, clientId, OAuthPkce.REDIRECT_URI);
-    }
-
     public static void savePkcePending(
             Context c,
             String verifier,
@@ -377,8 +409,7 @@ public final class Config {
         if (expectedState == null || expectedState.isEmpty()) {
             return;
         }
-        String current = pkceState(c);
-        if (expectedState.equals(current)) {
+        if (expectedState.equals(pkceState(c))) {
             clearPkcePending(c);
         }
     }
@@ -433,13 +464,14 @@ public final class Config {
         if (switchedAccount) {
             synchronized (DRIVE_STATE_LOCK) {
                 DRIVE_ACCOUNT_EPOCH.incrementAndGet();
-                prefs(c).edit()
+                SharedPreferences.Editor ed = prefs(c).edit()
                         .putString(K_DRIVE_REFRESH, newRt)
                         .putString(K_DRIVE_EMAIL, newEmail)
                         .remove(K_DRIVE_ROOT_ID)
                         .putInt(K_DRIVE_KIT_VER, 0)
-                        .putBoolean(K_DRIVE_PAUSED, false)
-                        .commit();
+                        .putBoolean(K_DRIVE_PAUSED, false);
+                resetSyncHealthFields(ed);
+                ed.commit();
                 try {
                     OutboxStore.get(c).clearDriveAccountState();
                 } catch (Exception ignored) {
@@ -457,22 +489,19 @@ public final class Config {
                 .commit();
     }
 
-    public static void setDriveEmail(Context c, String email) {
-        prefs(c).edit().putString(K_DRIVE_EMAIL, email == null ? "" : email.trim()).apply();
-    }
-
     public static void disconnectDrive(Context c) {
         String oldToken;
         synchronized (DRIVE_STATE_LOCK) {
             DRIVE_ACCOUNT_EPOCH.incrementAndGet();
             oldToken = driveRefreshToken(c);
-            prefs(c).edit()
+            SharedPreferences.Editor ed = prefs(c).edit()
                     .remove(K_DRIVE_REFRESH)
                     .remove(K_DRIVE_EMAIL)
                     .remove(K_DRIVE_ROOT_ID)
                     .putInt(K_DRIVE_KIT_VER, 0)
-                    .putBoolean(K_DRIVE_PAUSED, false)
-                    .commit();
+                    .putBoolean(K_DRIVE_PAUSED, false);
+            resetSyncHealthFields(ed);
+            ed.commit();
             try {
                 OutboxStore.get(c).clearDriveAccountState();
             } catch (Exception ignored) {
@@ -481,6 +510,19 @@ public final class Config {
             SinkDispatcher.resetDriveCaches();
         }
         OAuthCoordinator.revokeTokenAsync(oldToken);
+    }
+
+    private static void resetSyncHealthFields(SharedPreferences.Editor ed) {
+        ed.remove(K_LAST_DRIVE_OK_MS)
+                .putString(K_LAST_DRIVE_ERROR_CODE, ERR_NONE)
+                .putString(K_LAST_DRIVE_ERROR_MSG, "")
+                .putLong(K_LAST_DRIVE_ERROR_MS, 0L)
+                .putInt(K_DRIVE_ERROR_STREAK, 0)
+                .putString(K_OVERRIDES_STATUS, OVR_UNAVAILABLE)
+                .putLong(K_OVERRIDES_REV, 0L)
+                .remove(K_OVERRIDES_FILE_ID)
+                .putLong(K_LAST_OVERRIDES_CHECK_MS, 0L)
+                .remove(K_OVERRIDES_MODIFIED_TIME);
     }
 
     public static int driveKitVersion(Context c) {
@@ -497,6 +539,141 @@ public final class Config {
 
     public static void setLastDriveFlushMs(Context c, long tsMs) {
         prefs(c).edit().putLong(K_LAST_DRIVE_FLUSH_MS, tsMs).apply();
+    }
+
+    public static long lastDriveOkMs(Context c) {
+        return prefs(c).getLong(K_LAST_DRIVE_OK_MS, 0L);
+    }
+
+    public static void setLastDriveOkMs(Context c, long tsMs) {
+        prefs(c).edit().putLong(K_LAST_DRIVE_OK_MS, Math.max(0L, tsMs)).apply();
+    }
+
+    public static String lastDriveErrorCode(Context c) {
+        return normalizeDriveErrorCode(prefs(c).getString(K_LAST_DRIVE_ERROR_CODE, ERR_NONE));
+    }
+
+    public static void setLastDriveErrorCode(Context c, String code) {
+        prefs(c).edit().putString(K_LAST_DRIVE_ERROR_CODE, normalizeDriveErrorCode(code)).apply();
+    }
+
+    public static String lastDriveErrorMsg(Context c) {
+        String s = prefs(c).getString(K_LAST_DRIVE_ERROR_MSG, "");
+        return s == null ? "" : s;
+    }
+
+    public static void setLastDriveErrorMsg(Context c, String msg) {
+        prefs(c).edit().putString(K_LAST_DRIVE_ERROR_MSG, sanitizeErrorMsg(msg)).apply();
+    }
+
+    public static long lastDriveErrorMs(Context c) {
+        return prefs(c).getLong(K_LAST_DRIVE_ERROR_MS, 0L);
+    }
+
+    public static void setLastDriveErrorMs(Context c, long tsMs) {
+        prefs(c).edit().putLong(K_LAST_DRIVE_ERROR_MS, Math.max(0L, tsMs)).apply();
+    }
+
+    public static int driveErrorStreak(Context c) {
+        return Math.max(0, prefs(c).getInt(K_DRIVE_ERROR_STREAK, 0));
+    }
+
+    public static void setDriveErrorStreak(Context c, int streak) {
+        prefs(c).edit().putInt(K_DRIVE_ERROR_STREAK, Math.max(0, streak)).apply();
+    }
+
+    public static String overridesStatus(Context c) {
+        return normalizeOverridesStatus(prefs(c).getString(K_OVERRIDES_STATUS, OVR_UNAVAILABLE));
+    }
+
+    public static void setOverridesStatus(Context c, String status) {
+        prefs(c).edit().putString(K_OVERRIDES_STATUS, normalizeOverridesStatus(status)).apply();
+    }
+
+    public static long overridesRev(Context c) {
+        return Math.max(0L, prefs(c).getLong(K_OVERRIDES_REV, 0L));
+    }
+
+    public static void setOverridesRev(Context c, long rev) {
+        prefs(c).edit().putLong(K_OVERRIDES_REV, Math.max(0L, rev)).apply();
+    }
+
+    public static String overridesFileId(Context c) {
+        String s = prefs(c).getString(K_OVERRIDES_FILE_ID, "");
+        return s == null ? "" : s.trim();
+    }
+
+    public static void setOverridesFileId(Context c, String fileId) {
+        prefs(c).edit().putString(K_OVERRIDES_FILE_ID, fileId == null ? "" : fileId.trim()).commit();
+    }
+
+    public static long lastOverridesCheckMs(Context c) {
+        return Math.max(0L, prefs(c).getLong(K_LAST_OVERRIDES_CHECK_MS, 0L));
+    }
+
+    public static void setLastOverridesCheckMs(Context c, long tsMs) {
+        prefs(c).edit().putLong(K_LAST_OVERRIDES_CHECK_MS, Math.max(0L, tsMs)).apply();
+    }
+
+    public static String overridesModifiedTime(Context c) {
+        String s = prefs(c).getString(K_OVERRIDES_MODIFIED_TIME, "");
+        return s == null ? "" : s.trim();
+    }
+
+    public static void setOverridesModifiedTime(Context c, String modifiedTime) {
+        prefs(c).edit()
+                .putString(K_OVERRIDES_MODIFIED_TIME, modifiedTime == null ? "" : modifiedTime.trim())
+                .apply();
+    }
+
+    public static void recordDriveSuccess(Context c, long tsMs) {
+        prefs(c).edit()
+                .putLong(K_LAST_DRIVE_OK_MS, Math.max(0L, tsMs))
+                .putString(K_LAST_DRIVE_ERROR_CODE, ERR_NONE)
+                .putString(K_LAST_DRIVE_ERROR_MSG, "")
+                .putInt(K_DRIVE_ERROR_STREAK, 0)
+                .apply();
+    }
+
+    public static void recordDriveError(Context c, String code, String msg, long tsMs) {
+        SharedPreferences p = prefs(c);
+        int nextStreak = Math.max(0, p.getInt(K_DRIVE_ERROR_STREAK, 0)) + 1;
+        p.edit()
+                .putString(K_LAST_DRIVE_ERROR_CODE, normalizeDriveErrorCode(code))
+                .putString(K_LAST_DRIVE_ERROR_MSG, sanitizeErrorMsg(msg))
+                .putLong(K_LAST_DRIVE_ERROR_MS, Math.max(0L, tsMs))
+                .putInt(K_DRIVE_ERROR_STREAK, nextStreak)
+                .apply();
+    }
+
+    private static String normalizeDriveErrorCode(String code) {
+        if (ERR_AUTH_401.equals(code)
+                || ERR_SCOPE_403_404.equals(code)
+                || ERR_RATE_429.equals(code)
+                || ERR_NET_IO.equals(code)
+                || ERR_CACHE_IO.equals(code)
+                || ERR_SERVER_5XX.equals(code)) {
+            return code;
+        }
+        return ERR_NONE;
+    }
+
+    private static String normalizeOverridesStatus(String status) {
+        if (OVR_OK.equals(status)
+                || OVR_NOT_MODIFIED.equals(status)
+                || OVR_KEY_MISMATCH.equals(status)
+                || OVR_SCHEMA_REJECTED.equals(status)) {
+            return status;
+        }
+        return OVR_UNAVAILABLE;
+    }
+
+    private static String sanitizeErrorMsg(String msg) {
+        if (msg == null) {
+            return "";
+        }
+        String flat = msg.replace('\r', ' ').replace('\n', ' ').trim();
+        return EventRules.clip(flat, MAX_ERROR_MSG_CHARS);
     }
 
     public static String safTreeUri(Context c) {
@@ -597,10 +774,6 @@ public final class Config {
         return EventRules.clampWebhookBatchMs(raw);
     }
 
-    public static void setWebhookBatchMs(Context c, long ms) {
-        prefs(c).edit().putLong(K_WEBHOOK_BATCH_MS, EventRules.clampWebhookBatchMs(ms)).apply();
-    }
-
     public static Set<String> webhookAppFilters(Context c) {
         return Collections.unmodifiableSet(parseStringSet(prefs(c).getString(K_WEBHOOK_APP_FILTERS, "[]")));
     }
@@ -630,8 +803,133 @@ public final class Config {
         prefs(c).edit().putString(K_THEME_MODE, safe).apply();
     }
 
-    public static DriveClient newDriveClient(Context c) {
-        return new DriveClient(driveRefreshToken(c), effectiveClientId(c), effectiveClientSecret(c));
+    public static String buildHealthJson(Context c, OutboxStore db) {
+        OutboxStore store = db != null ? db : OutboxStore.get(c);
+        String kfp = "";
+        try {
+            kfp = PhoneOverridesCodec.keyFingerprint(getKeySet(c));
+        } catch (Exception ignored) {
+            kfp = "";
+        }
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("app_version", getAppVersionName(c));
+        m.put("kit_version", Integer.valueOf(GoogleDriveSink.KIT_VERSION));
+        m.put("db_version", Integer.valueOf(OutboxStore.DB_VERSION));
+        m.put("kfp", kfp);
+        m.put("drivePending", Integer.valueOf(store.pendingEventsCount(OutboxStore.SINK_GDRIVE)));
+        m.put("audioPending", Integer.valueOf(store.pendingAudioCount()));
+        m.put("audioFailed", Integer.valueOf(store.failedAudioCount()));
+        m.put("unclassified", Integer.valueOf(store.unclassifiedCount()));
+        m.put("lastDriveOkMs", Long.valueOf(lastDriveOkMs(c)));
+        m.put("lastDriveErrorCode", lastDriveErrorCode(c));
+        m.put("lastDriveErrorMsg", lastDriveErrorMsg(c));
+        m.put("lastDriveErrorMs", Long.valueOf(lastDriveErrorMs(c)));
+        m.put("driveErrorStreak", Integer.valueOf(driveErrorStreak(c)));
+        m.put("overridesStatus", overridesStatus(c));
+        m.put("overridesRev", Long.valueOf(overridesRev(c)));
+        m.put("lastOverridesCheckMs", Long.valueOf(lastOverridesCheckMs(c)));
+        return MiniJson.stringify(m);
+    }
+
+    public static String exportNonSecretSettingsJson(Context c, OutboxStore db) {
+        OutboxStore store = db != null ? db : OutboxStore.get(c);
+        List<Object> localOverrides = new ArrayList<Object>();
+        List<OutboxStore.TagOverrideRow> rows = store.listTagOverrides();
+        for (int i = 0; i < rows.size(); i++) {
+            OutboxStore.TagOverrideRow r = rows.get(i);
+            if (OutboxStore.SOURCE_LOCAL.equals(r.source)) {
+                Map<String, Object> item = new LinkedHashMap<String, Object>();
+                item.put("group_key", r.groupKey);
+                item.put("tag", r.tag);
+                item.put("updated_ms", Long.valueOf(r.updatedMs));
+                localOverrides.add(item);
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("v", Integer.valueOf(1));
+        out.put("excluded_apps", new ArrayList<String>(excludedApps(c)));
+        out.put("tag_overrides", localOverrides);
+        out.put("mask_sensitive", Boolean.valueOf(maskSensitive(c)));
+        out.put("encrypt_text", Boolean.valueOf(encryptText(c)));
+        out.put("encrypt_audio", Boolean.valueOf(encryptAudio(c)));
+        out.put("sms_enabled", Boolean.valueOf(rawSmsEnabled(c)));
+        return MiniJson.stringify(out);
+    }
+
+    public static int importNonSecretSettingsJson(Context c, OutboxStore db, String json) {
+        if (json == null || json.trim().isEmpty()) {
+            throw new IllegalArgumentException("Settings JSON is empty");
+        }
+        OutboxStore store = db != null ? db : OutboxStore.get(c);
+        Map<String, Object> root = MiniJson.parseObject(json);
+        int applied = 0;
+
+        Object exclObj = root.get("excluded_apps");
+        if (exclObj instanceof List) {
+            Set<String> pkgs = new LinkedHashSet<String>();
+            for (Object item : (List<?>) exclObj) {
+                if (item instanceof String) {
+                    String s = ((String) item).trim();
+                    if (!s.isEmpty()) {
+                        pkgs.add(s);
+                    }
+                }
+            }
+            setExcludedApps(c, pkgs);
+            applied++;
+        }
+
+        // Apply encrypt_text before mask_sensitive since encrypt_text=false forces masking on.
+        Object encTextObj = root.get("encrypt_text");
+        if (encTextObj instanceof Boolean) {
+            setEncryptText(c, ((Boolean) encTextObj).booleanValue());
+            applied++;
+        }
+        Object maskObj = root.get("mask_sensitive");
+        if (maskObj instanceof Boolean) {
+            setMaskSensitive(c, ((Boolean) maskObj).booleanValue());
+            applied++;
+        }
+        Object encAudioObj = root.get("encrypt_audio");
+        if (encAudioObj instanceof Boolean) {
+            setEncryptAudio(c, ((Boolean) encAudioObj).booleanValue());
+            applied++;
+        }
+        Object smsObj = root.get("sms_enabled");
+        if (smsObj instanceof Boolean) {
+            setSmsEnabled(c, ((Boolean) smsObj).booleanValue());
+            applied++;
+        }
+
+        Object ovrObj = root.get("tag_overrides");
+        if (ovrObj instanceof List) {
+            long now = System.currentTimeMillis();
+            for (Object item : (List<?>) ovrObj) {
+                if (!(item instanceof Map)) {
+                    continue;
+                }
+                @SuppressWarnings("unchecked")
+                Map<String, Object> m = (Map<String, Object>) item;
+                String gk = MiniJson.str(m, "group_key", "");
+                String tag = MiniJson.str(m, "tag", "").trim();
+                long updMs = MiniJson.lng(m, "updated_ms", now);
+                if (gk == null || gk.isEmpty() || gk.length() > PhoneOverridesCodec.MAX_KEY_CHARS) {
+                    continue;
+                }
+                if (!TAG_PATTERN.matcher(tag).matches() || gk.indexOf('|') < 0) {
+                    continue;
+                }
+                String normKey = OutboxStore.normalizeStoredGroupKey(gk);
+                String pkg = OutboxStore.extractPackagePart(normKey);
+                if ("ignore".equals(tag) && EventRules.isProtectedIgnorePackage(pkg)) {
+                    continue;
+                }
+                store.restoreTagOverride(
+                        normKey, tag, OutboxStore.SOURCE_LOCAL, updMs > 0L ? updMs : now);
+                applied++;
+            }
+        }
+        return applied;
     }
 
     private static Set<String> cleanSet(Set<String> src) {

@@ -39,6 +39,7 @@ public final class DriveAndWebhookTest {
         testDriveConflictMergeAndOptionalSecret();
         testWebhookClientFormattingAndRateLimits();
         testWebhookLoopbackCleartextGuard();
+        testWebhookFormatTextLineContextMasking();
         testWebhookSplitPreservesSurrogatePairs();
         System.out.println("DriveAndWebhookTest: ALL PASSED");
     }
@@ -292,6 +293,16 @@ public final class DriveAndWebhookTest {
                         return;
                     }
                     if ("GET".equals(method) && path.equals("/drive/v3/files/file_day_1")) {
+                        if (query != null && query.contains("fields=")) {
+                            sendJson(ex, 200, MiniJson.obj(
+                                    "id", "file_day_1",
+                                    "modifiedTime", "2026-12-30T18:45:12.345Z",
+                                    "version", "42",
+                                    "size", "1234",
+                                    "trashed", Boolean.FALSE
+                            ));
+                            return;
+                        }
                         byte[] data = "{\"v\":1,\"id\":\"a\"}\n".getBytes(StandardCharsets.UTF_8);
                         ex.sendResponseHeaders(200, data.length);
                         try (OutputStream os = ex.getResponseBody()) {
@@ -391,8 +402,14 @@ public final class DriveAndWebhookTest {
             // 409 idempotency on createFolder(id, ...)
             client.createFolder("dup_id", "folder_root", "conflict_folder");
 
-            // findFile & downloadFile
+            // findFile, getFileMeta & downloadFile
             assert "file_day_1".equals(client.findFile("ev_folder", "2026-12-30.jsonl"));
+            DriveClient.FileMeta meta = client.getFileMeta("file_day_1");
+            assert "file_day_1".equals(meta.id);
+            assert "2026-12-30T18:45:12.345Z".equals(meta.modifiedTime);
+            assert "42".equals(meta.version);
+            assert meta.size == 1234L;
+            assert !meta.trashed;
             String dl = new String(client.downloadFile("file_day_1"), StandardCharsets.UTF_8);
             assert dl.contains("\"id\":\"a\"");
 
@@ -700,6 +717,26 @@ public final class DriveAndWebhookTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    private static void testWebhookFormatTextLineContextMasking() {
+        WebhookClient.WebhookEvent otpEv = new WebhookClient.WebhookEvent(
+                1798656312345L,
+                "2026-12-30T18:45:12.345+09:00",
+                "noti",
+                "com.auth.app",
+                "Auth",
+                "2fa",
+                "msg",
+                "Auth",
+                "Auth",
+                "본인인증",
+                "입력 코드: 998877 일회용 잔액 125000원",
+                "otp"
+        );
+        String line = WebhookClient.formatTextLine(otpEv);
+        assert !line.contains("998877") && line.contains("[OTP]") : "OTP masked: " + line;
+        assert line.contains("125000원") : "currency preserved: " + line;
     }
 
     private static void testWebhookSplitPreservesSurrogatePairs() {

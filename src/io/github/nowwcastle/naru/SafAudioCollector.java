@@ -70,6 +70,10 @@ public final class SafAudioCollector {
         }
     }
 
+    public static boolean hasPersistedSafPermission(Context c) {
+        return c != null && hasPersistedSafPermission(c, Config.safTreeUri(c));
+    }
+
     public static boolean hasPersistedSafPermission(Context c, String treeUriStr) {
         if (c == null || treeUriStr == null || treeUriStr.trim().isEmpty()) {
             return false;
@@ -98,7 +102,7 @@ public final class SafAudioCollector {
             return new ScanResult(0, -1L);
         }
         String treeStr = Config.safTreeUri(c);
-        if (treeStr == null || treeStr.isEmpty()) {
+        if (treeStr == null || treeStr.isEmpty() || !hasPersistedSafPermission(c, treeStr)) {
             return new ScanResult(0, -1L);
         }
 

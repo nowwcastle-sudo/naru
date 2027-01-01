@@ -23,6 +23,7 @@ EXCLUDED_DIRS = {
 
 EXCLUDED_REL_FILES = {
     ".notebooklm.json",
+    ".githooks/local_hygiene_patterns.txt",
 }
 
 KAT_KEY = "naru1_" + "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
@@ -59,13 +60,8 @@ LOCAL_OR_LEGACY_PATTERNS = (
     ("win_user_path", re.compile(r"(?i)[A-Z]:[\\/]" + "Users" + r"[\\/]")),
     ("mac_user_path", re.compile("/User" + "s/")),
     ("linux_home_path", re.compile("/hom" + "e/")),
-    ("legacy_v1_path", re.compile(r"(?i)D:[\\/]" + "work" + r"[\\/]" + "ops-auto")),
-    ("local_repo_path", re.compile(r"(?i)D:[\\/]" + "naru\\b")),
     ("local_py_path", re.compile(r"(?i)C:[\\/]" + r"Python3\d+")),
     ("local_tools_path", re.compile(r"(?i)D:[\\/]" + "tools\\b")),
-    ("internal_host", re.compile("(?i)desktop-" + "9dvgg25")),
-    ("legacy_archive_dir", re.compile("00_Naru" + "_Archive")),
-    ("private_workspace_name", re.compile("DC_Work" + "space")),
     (
         "non_loopback_private_ip",
         re.compile(

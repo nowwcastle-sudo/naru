@@ -13,6 +13,7 @@ public final class MaskerTest {
         testBankAccountMasking();
         testAccountAndOtpRegression();
         testPhoneNearBankKeywordPreserved();
+        testOtpContextPreservesUnitsCurrencyAndShortPhones();
         testPreservesOrdinaryDatesCurrencyAndText();
         System.out.println("MaskerTest: ALL PASSED");
     }
@@ -176,6 +177,35 @@ public final class MaskerTest {
             assert !r.changed() : "phone near bank keyword falsely masked: " + s + " -> " + r.maskedText();
             assert r.maskedText().equals(s);
         }
+    }
+
+    private static void testOtpContextPreservesUnitsCurrencyAndShortPhones() {
+        String s1 = Masker.maskBodyWithContext("otp", "본인인증", "하나은행 인증번호 123456 잔액 125000원");
+        assert !s1.contains("123456") && s1.contains("[OTP]") : "s1 OTP masked: " + s1;
+        assert s1.contains("125000원") : "s1 currency preserved: " + s1;
+
+        String s2 = Masker.maskBodyWithContext("otp", "본인인증 완료", "본인인증 완료 - 2026년 결제 35000원");
+        assert s2.contains("2026년") && s2.contains("35000원") : "s2 year & currency preserved: " + s2;
+        assert !s2.contains("[OTP]") : "s2 no false OTP: " + s2;
+
+        String s3 = Masker.maskBodyWithContext("otp", "본인인증", "입력 코드: 998877 일회용");
+        assert !s3.contains("998877") && s3.contains("[OTP]") : "s3 OTP before 일회용 masked: " + s3;
+
+        String s4 = Masker.maskBodyWithContext("otp", "1588-1234", "인증번호 482910 문의 1588-1234");
+        assert !s4.contains("482910") && s4.contains("[OTP]") : "s4 OTP masked: " + s4;
+        assert s4.contains("1588-1234") : "s4 short phone preserved: " + s4;
+
+        String s5 = Masker.maskBodyWithContext("otp", "OTP", "Use code 551209 for 2026 USD 1500");
+        assert !s5.contains("551209") && s5.contains("[OTP]") : "s5 OTP masked: " + s5;
+        assert s5.contains("2026") && s5.contains("USD 1500") : "s5 year & USD preserved: " + s5;
+
+        String units = Masker.maskBodyWithContext(
+                "otp", "인증", "2026년 1000건 1200회 2000명 3000개 1500KRW 1600 EUR 1700 JPY 1800 Won 코드 654321");
+        assert !units.contains("654321") && units.contains("[OTP]") : "units OTP masked: " + units;
+        assert units.contains("2026년") && units.contains("1000건") && units.contains("1200회")
+                && units.contains("2000명") && units.contains("3000개")
+                && units.contains("1500KRW") && units.contains("1600 EUR")
+                && units.contains("1700 JPY") && units.contains("1800 Won") : "units preserved: " + units;
     }
 
     private static void testPreservesOrdinaryDatesCurrencyAndText() {

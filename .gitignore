@@ -25,6 +25,7 @@ token.json
 
 # Local state and caches
 .notebooklm.json
+.githooks/local_hygiene_patterns.txt
 .sdlc-automate/
 .ua/
 graft/

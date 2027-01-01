@@ -1,5 +1,6 @@
 package io.github.nowwcastle.naru;
 
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -21,6 +22,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.FrameLayout;
@@ -39,10 +41,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-/**
- * Shared tactile UI primitives backed by NaruTheme, NaruIcons, and NaruMotion.
- * Keeps full API 29-36 compatibility and zero external dependencies.
- */
 final class UiKit {
 
     interface BoolCallback {
@@ -87,18 +85,16 @@ final class UiKit {
         return NaruTheme.of(c).addDoubleBezelCard(c, parent, 12);
     }
 
-    static void addCardTitle(Context c, LinearLayout card, String text) {
-        NaruTheme.of(c).addInstrumentHeader(c, card, text, null);
-    }
-
     static void addCardTitle(Context c, LinearLayout card, String text, Drawable trailingIcon) {
         NaruTheme.of(c).addInstrumentHeader(c, card, text, trailingIcon);
     }
 
-    /**
-     * In-place collapsible instrument drawer: smoothly rotates chevron and toggles
-     * body visibility without tearing down the tab tree.
-     */
+    static void applySecureFlag(Dialog dialog) {
+        if (dialog != null && dialog.getWindow() != null) {
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
     static LinearLayout addCollapsibleHeader(
             Context c,
             LinearLayout card,
@@ -497,7 +493,6 @@ final class UiKit {
                 }
             }
         } catch (Exception ignored) {
-            // Fall back to seen/configured apps.
         }
         List<AppEntry> entries = new ArrayList<AppEntry>(pkgs.size());
         for (String pkg : pkgs) {
@@ -644,7 +639,6 @@ final class UiKit {
         View spacer = new View(c);
         titleRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        // 48x48dp touch target for theme toggle
         FrameLayout themeBtn = new FrameLayout(c);
         themeBtn.setBackground(NaruTheme.pill(c, t.tray, t.stroke));
         themeBtn.setClickable(true);
@@ -662,7 +656,6 @@ final class UiKit {
 
         header.addView(titleRow);
 
-        // Dismissible OAuth status banner with TalkBack polite live region
         LinearLayout oauthBannerWrap = new LinearLayout(c);
         oauthBannerWrap.setOrientation(LinearLayout.HORIZONTAL);
         oauthBannerWrap.setGravity(Gravity.CENTER_VERTICAL);
@@ -696,7 +689,6 @@ final class UiKit {
         bannerLp.topMargin = dp(c, 8);
         header.addView(oauthBannerWrap, bannerLp);
 
-        // Floating Double-Bezel segmented tab switcher (48dp height, 8dp gap)
         LinearLayout tabTray = new LinearLayout(c);
         tabTray.setOrientation(LinearLayout.HORIZONTAL);
         tabTray.setBackground(NaruTheme.pill(c, t.tray, t.stroke));
@@ -864,7 +856,6 @@ final class UiKit {
                         }
                     }
                 } catch (Exception ignored) {
-                    // Best-effort clipboard auto-clear.
                 }
             }
         }, 60_000L);

@@ -1,0 +1,100 @@
+{"id": "c001", "kind": "noti", "pkg": "com.bank.kb", "channel_id": "auth", "category": "msg", "sender": "KB국민", "title": "본인인증", "body": "인증번호 [123456]을 입력해주세요.", "expected_tag": "otp", "must_preserve": [], "must_mask": ["123456"]}
+{"id": "c002", "kind": "noti", "pkg": "com.bank.hana", "channel_id": "alerts", "category": "msg", "sender": "하나은행", "title": "본인인증", "body": "하나은행 인증번호 123456 잔액 125000원", "expected_tag": "otp", "must_preserve": ["125000원"], "must_mask": ["123456"]}
+{"id": "c003", "kind": "noti", "pkg": "com.bank.shinhan", "channel_id": "alerts", "category": "msg", "sender": "신한", "title": "본인인증 완료", "body": "본인인증 완료 - 2026년 결제 35000원", "expected_tag": "otp", "must_preserve": ["2026년", "35000원"], "must_mask": []}
+{"id": "c004", "kind": "noti", "pkg": "com.auth.app", "channel_id": "2fa", "category": "msg", "sender": "Service", "title": "본인인증", "body": "입력 코드: 998877 일회용", "expected_tag": "otp", "must_preserve": [], "must_mask": ["998877"]}
+{"id": "c005", "kind": "sms", "pkg": "", "channel_id": "sms", "category": "msg", "sender": "1588-1234", "title": "1588-1234", "body": "[Web발신] 인증번호 482910 문의 1588-1234", "expected_tag": "otp", "must_preserve": ["1588-1234"], "must_mask": ["482910"]}
+{"id": "c006", "kind": "noti", "pkg": "com.auth.en", "channel_id": "security_code", "category": "", "sender": "GitHub", "title": "Sign-in code", "body": "Your verification code is 774411", "expected_tag": "otp", "must_preserve": [], "must_mask": ["774411"]}
+{"id": "c007", "kind": "noti", "pkg": "com.auth.en", "channel_id": "verify", "category": "", "sender": "Stripe", "title": "OTP", "body": "Use code 551209 for 2026 USD 1500", "expected_tag": "otp", "must_preserve": ["USD 1500"], "must_mask": ["551209"]}
+{"id": "c008", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "김철수", "title": "김철수", "body": "오늘 저녁 7시에 볼까?", "expected_tag": "chat"}
+{"id": "c009", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "quiet_new_message", "category": "msg", "sender": "팀단톡", "title": "팀단톡", "body": "확인했습니다 감사합니다", "expected_tag": "chat"}
+{"id": "c010", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "카드알림", "body": "일시불 18,900원 카드 결제 승인", "expected_tag": "payment"}
+{"id": "c011", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "택배알림", "body": "고객님 택배가 배송 완료되었습니다", "expected_tag": "delivery"}
+{"id": "c012", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "인증봇", "body": "[Web발신] 인증번호 314159", "expected_tag": "otp", "must_mask": ["314159"]}
+{"id": "c013", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "브랜드", "title": "(광고) 특가", "body": "오늘만 30% 할인 쿠폰", "expected_tag": "promo"}
+{"id": "c014", "kind": "noti", "pkg": "com.nhn.android.band", "channel_id": "1_com.nhn.android.band.notification.v2.channel.POST_CHANNEL_1", "category": "msg", "sender": "동호회", "title": "동호회", "body": "이번 주 토요일 모임 안내", "expected_tag": "chat"}
+{"id": "c015", "kind": "noti", "pkg": "org.telegram.messenger", "channel_id": "default", "category": "msg", "sender": "Alice", "title": "Alice", "body": "ping", "expected_tag": "chat"}
+{"id": "c016", "kind": "noti", "pkg": "com.slack", "channel_id": "general", "category": "", "sender": "Bob", "title": "Bob", "body": "standup starts in 5m", "expected_tag": "chat"}
+{"id": "c017", "kind": "noti", "pkg": "com.discord", "channel_id": "dm", "category": "msg", "sender": "Dave", "title": "Dave", "body": "check the PR", "expected_tag": "chat"}
+{"id": "c018", "kind": "noti", "pkg": "com.whatsapp", "channel_id": "chat_1", "category": "msg", "sender": "Eve", "title": "Eve", "body": "On my way", "expected_tag": "chat"}
+{"id": "c019", "kind": "noti", "pkg": "jp.naver.line.android", "channel_id": "default", "category": "msg", "sender": "Yuki", "title": "Yuki", "body": "hello", "expected_tag": "chat"}
+{"id": "c020", "kind": "noti", "pkg": "com.openai.chatgpt", "channel_id": "chatgpt_messaging", "category": "", "sender": "ChatGPT", "title": "ChatGPT", "body": "Task finished", "expected_tag": "chat"}
+{"id": "c021", "kind": "noti", "pkg": "com.twitter.android", "channel_id": "205930-recommendations_high_priority_2", "category": "", "sender": "X", "title": "For you", "body": "Trending post", "expected_tag": "promo"}
+{"id": "c022", "kind": "noti", "pkg": "com.google.android.projection.gearhead", "channel_id": "car.default_notification_channel", "category": "", "sender": "Android Auto", "title": "Android Auto", "body": "Connected", "expected_tag": "system"}
+{"id": "c023", "kind": "noti", "pkg": "com.nhn.android.nmap", "channel_id": "600_NAVIGATION_BACKGROUND_RESTRICTION", "category": "", "sender": "네이버지도", "title": "안내", "body": "백그라운드 실행 중", "expected_tag": "system"}
+{"id": "c024", "kind": "noti", "pkg": "com.card.hyundai", "channel_id": "pay", "category": "", "sender": "현대카드", "title": "승인", "body": "일시불 42,000원 승인 스타벅스", "expected_tag": "payment"}
+{"id": "c025", "kind": "noti", "pkg": "com.card.samsung", "channel_id": "billing", "category": "", "sender": "삼성카드", "title": "결제취소", "body": "15,000원 승인취소 완료", "expected_tag": "payment"}
+{"id": "c026", "kind": "noti", "pkg": "com.shop.coupang", "channel_id": "order", "category": "", "sender": "쿠팡", "title": "환불", "body": "주문 환불이 완료되었습니다", "expected_tag": "payment"}
+{"id": "c027", "kind": "noti", "pkg": "com.bank.woori", "channel_id": "account", "category": "", "sender": "우리은행", "title": "입금", "body": "입금 500,000원", "expected_tag": "payment"}
+{"id": "c028", "kind": "noti", "pkg": "com.bank.nh", "channel_id": "general", "category": "", "sender": "농협", "title": "안내", "body": "자동이체 출금 예정", "expected_tag": "payment"}
+{"id": "c029", "kind": "noti", "pkg": "com.bank.toss", "channel_id": "general", "category": "", "sender": "토스", "title": "안내", "body": "체크카드 결제 8,500원", "expected_tag": "payment"}
+{"id": "c030", "kind": "noti", "pkg": "com.card.lotte", "channel_id": "general", "category": "", "sender": "롯데카드", "title": "안내", "body": "신용카드 결제 120,000원", "expected_tag": "payment"}
+{"id": "c031", "kind": "noti", "pkg": "com.pay.stripe", "channel_id": "receipt", "category": "", "sender": "Stripe", "title": "Refund", "body": "Your refund of $19.00 is processed", "expected_tag": "payment"}
+{"id": "c032", "kind": "noti", "pkg": "com.shop.naver", "channel_id": "shipping", "category": "", "sender": "네이버", "title": "배송", "body": "오늘 도착예정입니다", "expected_tag": "delivery"}
+{"id": "c033", "kind": "noti", "pkg": "com.shop.gmarket", "channel_id": "order", "category": "", "sender": "G마켓", "title": "안내", "body": "상품이 발송완료 되었습니다", "expected_tag": "delivery"}
+{"id": "c034", "kind": "noti", "pkg": "com.shop.11st", "channel_id": "order", "category": "", "sender": "11번가", "title": "안내", "body": "주문접수가 완료되었습니다", "expected_tag": "delivery"}
+{"id": "c035", "kind": "noti", "pkg": "com.courier.cj", "channel_id": "parcel", "category": "", "sender": "CJ대한통운", "title": "택배", "body": "운송장 집하 완료", "expected_tag": "delivery"}
+{"id": "c036", "kind": "noti", "pkg": "com.amazon", "channel_id": "delivery", "category": "", "sender": "Amazon", "title": "Order", "body": "Package arrived at front door", "expected_tag": "delivery"}
+{"id": "c037", "kind": "noti", "pkg": "com.shop.kurly", "channel_id": "promo", "category": "promo", "sender": "컬리", "title": "특가", "body": "주말 세일 혜택", "expected_tag": "promo"}
+{"id": "c038", "kind": "noti", "pkg": "com.mart.emart", "channel_id": "marketing", "category": "", "sender": "이마트", "title": "쿠폰", "body": "5천원 할인 쿠폰 발급", "expected_tag": "promo"}
+{"id": "c039", "kind": "noti", "pkg": "com.news.app", "channel_id": "ads", "category": "", "sender": "App", "title": "Deal", "body": "Flash sale 20% off", "expected_tag": "promo"}
+{"id": "c040", "kind": "noti", "pkg": "com.android.vending", "channel_id": "updates", "category": "sys", "sender": "Play", "title": "업데이트", "body": "앱 업데이트 완료", "expected_tag": "system"}
+{"id": "c041", "kind": "noti", "pkg": "com.os.update", "channel_id": "service", "category": "service", "sender": "OS", "title": "Sync", "body": "Background sync active", "expected_tag": "system"}
+{"id": "c042", "kind": "noti", "pkg": "com.cloud.drive", "channel_id": "backup", "category": "progress", "sender": "Drive", "title": "백업", "body": "백업 중 50%", "expected_tag": "system"}
+{"id": "c043", "kind": "noti", "pkg": "com.media.player", "channel_id": "playback", "category": "transport", "sender": "Music", "title": "Playing", "body": "Track 1", "expected_tag": "system"}
+{"id": "c044", "kind": "sms", "pkg": "", "channel_id": "sms", "category": "msg", "sender": "010-1234-5678", "title": "010-1234-5678", "body": "내일 오후 2시에 봅시다", "expected_tag": "unclassified"}
+{"id": "c045", "kind": "noti", "pkg": "com.samsung.android.messaging", "channel_id": "CHANNEL_ID_SMS_MMS", "category": "msg", "sender": "010-1234-5678", "title": "010-1234-5678", "body": "장문 LMS 안내 메시지입니다", "expected_tag": "unclassified"}
+{"id": "c046", "kind": "noti", "pkg": "com.google.android.gm", "channel_id": "mail_main", "category": "email", "sender": "newsletter", "title": "Weekly digest", "body": "Here are top stories", "expected_tag": "unclassified"}
+{"id": "c047", "kind": "noti", "pkg": "com.forum.app", "channel_id": "thread", "category": "", "sender": "Forum", "title": "Topic", "body": "New comment posted", "expected_tag": "unclassified"}
+{"id": "c048", "kind": "noti", "pkg": "com.mail.app", "channel_id": "unread", "category": "", "sender": "Inbox", "title": "Summary", "body": "3 items waiting", "expected_tag": "unclassified"}
+{"id": "c049", "kind": "noti", "pkg": "com.files.app", "channel_id": "download", "category": "", "sender": "Files", "title": "File", "body": "Ready to view", "expected_tag": "unclassified"}
+{"id": "c050", "kind": "noti", "pkg": "com.news.daily", "channel_id": "headline", "category": "", "sender": "Daily", "title": "Morning", "body": "Top stories today", "expected_tag": "unclassified"}
+{"id": "c051", "kind": "noti", "pkg": "com.ui.monitor", "channel_id": "display", "category": "", "sender": "Display", "title": "Brightness", "body": "Set to 50%", "expected_tag": "unclassified"}
+{"id": "c052", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "홍길동", "title": "홍길동", "body": "자료 공유합니다", "expected_tag": "chat"}
+{"id": "c053", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "이영희", "title": "이영희", "body": "네 알겠습니다", "expected_tag": "chat"}
+{"id": "c054", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "quiet_new_message", "category": "msg", "sender": "개발방", "title": "개발방", "body": "배포 끝났어요", "expected_tag": "chat"}
+{"id": "c055", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "박민수", "title": "박민수", "body": "점심 메뉴 뭐예요?", "expected_tag": "chat"}
+{"id": "c056", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "은행알림톡", "title": "입출금", "body": "계좌 잔액 300,000원", "expected_tag": "payment"}
+{"id": "c057", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "택배알림톡", "title": "배송예정", "body": "오늘 14시 도착예정", "expected_tag": "delivery"}
+{"id": "c058", "kind": "noti", "pkg": "com.kakao.talk", "channel_id": "new_message_v17", "category": "msg", "sender": "쇼핑몰", "title": "[광고]", "body": "회원 전용 이벤트", "expected_tag": "promo"}
+{"id": "c059", "kind": "noti", "pkg": "com.mattermost.rn", "channel_id": "messages", "category": "msg", "sender": "ops", "title": "ops", "body": "build ok", "expected_tag": "chat"}
+{"id": "c060", "kind": "noti", "pkg": "com.microsoft.teams", "channel_id": "chat_channel", "category": "msg", "sender": "Lead", "title": "Lead", "body": "review ready", "expected_tag": "chat"}
+{"id": "c061", "kind": "noti", "pkg": "com.google.android.apps.dynamite", "channel_id": "dm", "category": "msg", "sender": "PM", "title": "PM", "body": "sync at 3", "expected_tag": "chat"}
+{"id": "c062", "kind": "noti", "pkg": "com.facebook.orca", "channel_id": "messenger_chat", "category": "msg", "sender": "Sam", "title": "Sam", "body": "hey there", "expected_tag": "chat"}
+{"id": "c063", "kind": "noti", "pkg": "org.thoughtcrime.securesms", "channel_id": "messages", "category": "msg", "sender": "Lin", "title": "Lin", "body": "encrypted hi", "expected_tag": "chat"}
+{"id": "c064", "kind": "noti", "pkg": "com.tencent.mm", "channel_id": "default", "category": "msg", "sender": "Wei", "title": "Wei", "body": "hi", "expected_tag": "chat"}
+{"id": "c065", "kind": "noti", "pkg": "com.viber.voip", "channel_id": "default", "category": "msg", "sender": "Ana", "title": "Ana", "body": "calling later", "expected_tag": "chat"}
+{"id": "c066", "kind": "noti", "pkg": "com.whatsapp.w4b", "channel_id": "default", "category": "msg", "sender": "Shop", "title": "Shop", "body": "confirmed", "expected_tag": "chat"}
+{"id": "c067", "kind": "noti", "pkg": "org.telegram.messenger.web", "channel_id": "default", "category": "msg", "sender": "Bot", "title": "Bot", "body": "note saved", "expected_tag": "chat"}
+{"id": "c068", "kind": "noti", "pkg": "org.thunderdog.challegram", "channel_id": "default", "category": "msg", "sender": "TGX", "title": "TGX", "body": "hello", "expected_tag": "chat"}
+{"id": "c069", "kind": "noti", "pkg": "com.card.bc", "channel_id": "pay_alert", "category": "", "sender": "BC카드", "title": "결제", "body": "일시불 9,900원", "expected_tag": "payment"}
+{"id": "c070", "kind": "noti", "pkg": "com.bank.kakaobank", "channel_id": "card", "category": "", "sender": "카카오뱅크", "title": "출금", "body": "이체 50,000원 완료", "expected_tag": "payment"}
+{"id": "c071", "kind": "noti", "pkg": "com.bank.kbank", "channel_id": "transaction", "category": "", "sender": "케이뱅크", "title": "입금", "body": "송금 수신 20,000원", "expected_tag": "payment"}
+{"id": "c072", "kind": "noti", "pkg": "com.pay.naver", "channel_id": "payment", "category": "", "sender": "네이버페이", "title": "결제", "body": "24,500원 결제 완료", "expected_tag": "payment"}
+{"id": "c073", "kind": "noti", "pkg": "com.pay.kakao", "channel_id": "payment", "category": "", "sender": "카카오페이", "title": "납부", "body": "청구서 납부 완료", "expected_tag": "payment"}
+{"id": "c074", "kind": "noti", "pkg": "com.bank.ibk", "channel_id": "bank", "category": "", "sender": "기업은행", "title": "잔액", "body": "출금 10,000원 잔액 90,000원", "expected_tag": "payment"}
+{"id": "c075", "kind": "noti", "pkg": "com.courier.lotte", "channel_id": "shipping_status", "category": "", "sender": "롯데택배", "title": "배송", "body": "배달 출발", "expected_tag": "delivery"}
+{"id": "c076", "kind": "noti", "pkg": "com.courier.hanjin", "channel_id": "courier", "category": "", "sender": "한진택배", "title": "택배", "body": "수령 완료", "expected_tag": "delivery"}
+{"id": "c077", "kind": "noti", "pkg": "com.courier.epost", "channel_id": "logistics", "category": "", "sender": "우체국", "title": "배송", "body": "출고 완료", "expected_tag": "delivery"}
+{"id": "c078", "kind": "noti", "pkg": "com.shop.ssg", "channel_id": "order_status", "category": "", "sender": "SSG", "title": "배송", "body": "로켓배송 도착", "expected_tag": "delivery"}
+{"id": "c079", "kind": "noti", "pkg": "com.shop.musinsa", "channel_id": "shipping", "category": "", "sender": "무신사", "title": "배송", "body": "운송장 등록 완료", "expected_tag": "delivery"}
+{"id": "c080", "kind": "noti", "pkg": "com.food.baemin", "channel_id": "delivery", "category": "", "sender": "배민", "title": "배달", "body": "배달이 시작되었습니다", "expected_tag": "delivery"}
+{"id": "c081", "kind": "noti", "pkg": "com.shop.app", "channel_id": "recommendation", "category": "", "sender": "Shop", "title": "For you", "body": "Recommended item", "expected_tag": "promo"}
+{"id": "c082", "kind": "noti", "pkg": "com.shop.app", "channel_id": "coupon_push", "category": "", "sender": "Shop", "title": "혜택", "body": "적립 포인트 안내", "expected_tag": "promo"}
+{"id": "c083", "kind": "noti", "pkg": "com.brand.app", "channel_id": "newsletter", "category": "", "sender": "Brand", "title": "기획전", "body": "신상품 프로모션", "expected_tag": "promo"}
+{"id": "c084", "kind": "noti", "pkg": "com.retail.app", "channel_id": "benefit", "category": "", "sender": "Retail", "title": "Sale", "body": "Special offer today", "expected_tag": "promo"}
+{"id": "c085", "kind": "noti", "pkg": "com.travel.app", "channel_id": "event_info", "category": "", "sender": "Travel", "title": "이벤트", "body": "캐시백 이벤트", "expected_tag": "promo"}
+{"id": "c086", "kind": "noti", "pkg": "com.os.battery", "channel_id": "system_status", "category": "", "sender": "OS", "title": "배터리", "body": "Low battery 15%", "expected_tag": "system"}
+{"id": "c087", "kind": "noti", "pkg": "com.os.storage", "channel_id": "alert_system", "category": "", "sender": "OS", "title": "저장공간", "body": "정리 권장", "expected_tag": "system"}
+{"id": "c088", "kind": "noti", "pkg": "com.app.sync", "channel_id": "sync", "category": "", "sender": "Cloud", "title": "동기화", "body": "Backup complete", "expected_tag": "system"}
+{"id": "c089", "kind": "noti", "pkg": "com.app.update", "channel_id": "update", "category": "", "sender": "App", "title": "Update", "body": "Software update available", "expected_tag": "system"}
+{"id": "c090", "kind": "noti", "pkg": "com.app.nav", "channel_id": "ongoing", "category": "", "sender": "Map", "title": "안내", "body": "길 안내 중", "expected_tag": "system"}
+{"id": "c091", "kind": "noti", "pkg": "com.app.drive", "channel_id": "background", "category": "", "sender": "Tool", "title": "권한", "body": "Foreground service", "expected_tag": "system"}
+{"id": "c092", "kind": "noti", "pkg": "com.app.auth", "channel_id": "otp_push", "category": "", "sender": "Auth", "title": "2FA", "body": "Passcode 604219", "expected_tag": "otp", "must_mask": ["604219"]}
+{"id": "c093", "kind": "noti", "pkg": "com.app.auth", "channel_id": "general", "category": "", "sender": "Bank", "title": "보안코드", "body": "보안 코드 882144 입력", "expected_tag": "otp", "must_mask": ["882144"]}
+{"id": "c094", "kind": "noti", "pkg": "com.app.auth", "channel_id": "general", "category": "", "sender": "Portal", "title": "일회용 비밀번호", "body": "일회용 비밀번호: 193847", "expected_tag": "otp", "must_mask": ["193847"]}
+{"id": "c095", "kind": "noti", "pkg": "com.app.auth", "channel_id": "general", "category": "", "sender": "Cloud", "title": "Login", "body": "Your login code is 220194", "expected_tag": "otp", "must_mask": ["220194"]}
+{"id": "c096", "kind": "noti", "pkg": "com.app.auth", "channel_id": "mfa", "category": "", "sender": "Corp", "title": "MFA", "body": "One-time code 741852 expires in 5m", "expected_tag": "otp", "must_mask": ["741852"]}
+{"id": "c097", "kind": "noti", "pkg": "com.example.chatapp", "channel_id": "chat_thread", "category": "", "sender": "Minji", "title": "Minji", "body": "See you soon", "expected_tag": "chat"}
+{"id": "c098", "kind": "noti", "pkg": "com.example.helper", "channel_id": "messages", "category": "msg", "sender": "Helper", "title": "Helper", "body": "Done processing", "expected_tag": "chat"}
+{"id": "c099", "kind": "noti", "pkg": "com.example.notes", "channel_id": "new_message", "category": "", "sender": "Team", "title": "Team", "body": "Updated doc", "expected_tag": "chat"}
+{"id": "c100", "kind": "noti", "pkg": "com.example.calendar", "channel_id": "reminders", "category": "", "sender": "Calendar", "title": "일정", "body": "10분 후 회의 시작", "expected_tag": "unclassified"}

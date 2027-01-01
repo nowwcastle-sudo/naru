@@ -123,13 +123,6 @@ public final class DriveRules {
         }
     }
 
-    public static String contentRange(long from, long total) {
-        if (from < 0L || from >= total) {
-            throw new IllegalArgumentException("Invalid range " + from + "/" + total);
-        }
-        return "bytes " + from + "-" + (total - 1L) + "/" + total;
-    }
-
     public static String contentRange(long from, long len, long total) {
         if (from < 0L || len <= 0L || from + len > total) {
             throw new IllegalArgumentException("Invalid chunk range " + from + "+" + len + "/" + total);
@@ -144,10 +137,6 @@ public final class DriveRules {
     public static String queryLiteral(String s) {
         String safe = s == null ? "" : s;
         return "'" + safe.replace("\\", "\\\\").replace("'", "\\'") + "'";
-    }
-
-    public static String oneLine(String json) {
-        return MiniJson.oneLine(json);
     }
 
     public static byte[] jsonl(List<String> lines) {

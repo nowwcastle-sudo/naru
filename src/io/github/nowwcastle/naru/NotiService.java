@@ -1,5 +1,6 @@
 package io.github.nowwcastle.naru;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.Person;
@@ -12,10 +13,14 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
+import android.provider.Telephony;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,16 +31,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
-/**
- * NotificationListenerService capturing app notifications into OutboxStore.
- * Supports 30s bundle summary suppression with bounded lastChild eviction,
- * full MessagingStyle extraction, 1024-entry LRU dedup, 2-tier 7-tag resolution,
- * immediate "ignore" drop, and lazy NARU_KEY initialization.
- */
 public final class NotiService extends NotificationListenerService {
 
     private static final long SUMMARY_WAIT_MS = 30_000L;
     private static final long CHILD_EVICT_MS = 5L * 60_000L;
+    private static final long SMS_PKG_REFRESH_MS = 10L * 60_000L;
+    private static final long REPOST_DEDUP_WINDOW_MS = 60_000L;
     private static final int MAX_APP_LABEL_CACHE = 512;
     private static final int MAX_SEEN_MSGS = 1024;
 
@@ -43,17 +44,21 @@ public final class NotiService extends NotificationListenerService {
     private final ExecutorService bgExec = Executors.newSingleThreadExecutor();
     private final Map<String, Long> lastChild = new ConcurrentHashMap<String, Long>();
     private final Map<String, String> appLabels = new ConcurrentHashMap<String, String>();
-    private final Map<String, Boolean> seenMessages = Collections.synchronizedMap(
-            new LinkedHashMap<String, Boolean>(MAX_SEEN_MSGS + 16, 0.75f, true) {
+    private final Map<String, Long> seenMessages = Collections.synchronizedMap(
+            new LinkedHashMap<String, Long>(MAX_SEEN_MSGS + 16, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
                     return size() > MAX_SEEN_MSGS;
                 }
             }
     );
 
+    private volatile String cachedDefaultSmsPkg = "";
+    private volatile long lastSmsPkgCheckMs;
+
     private static final class NotificationSnapshot {
         final String pkg;
+        final String sbnKey;
         final long postTime;
         final String channelId;
         final String category;
@@ -61,17 +66,21 @@ public final class NotiService extends NotificationListenerService {
         final String conversationKey;
         final String fallbackBody;
         final List<EventRules.MessageEntry> messages;
+        final Set<String> missingTimeTexts;
 
         NotificationSnapshot(
                 String pkg,
+                String sbnKey,
                 long postTime,
                 String channelId,
                 String category,
                 String title,
                 String conversationKey,
                 String fallbackBody,
-                List<EventRules.MessageEntry> messages) {
+                List<EventRules.MessageEntry> messages,
+                Set<String> missingTimeTexts) {
             this.pkg = pkg;
+            this.sbnKey = sbnKey;
             this.postTime = postTime;
             this.channelId = channelId;
             this.category = category;
@@ -79,6 +88,7 @@ public final class NotiService extends NotificationListenerService {
             this.conversationKey = conversationKey;
             this.fallbackBody = fallbackBody;
             this.messages = messages;
+            this.missingTimeTexts = missingTimeTexts;
         }
     }
 
@@ -94,7 +104,6 @@ public final class NotiService extends NotificationListenerService {
                 NotificationListenerService.requestRebind(cn);
             }
         } catch (Exception ignored) {
-            // Best-effort listener rebind across OS versions.
         }
     }
 
@@ -160,6 +169,7 @@ public final class NotiService extends NotificationListenerService {
             Notification n,
             String pkg) {
         long postTime = EventRules.timestamp(sbn.getPostTime(), System.currentTimeMillis());
+        String sbnKey = EventRules.safe(sbn.getKey());
         String channelId = EventRules.safe(n.getChannelId());
         String category = EventRules.safe(n.category);
         Bundle extras = n.extras == null ? Bundle.EMPTY : n.extras;
@@ -177,6 +187,7 @@ public final class NotiService extends NotificationListenerService {
         }
 
         List<EventRules.MessageEntry> msgList = new ArrayList<EventRules.MessageEntry>();
+        Set<String> missingTimeTexts = Collections.emptySet();
         Parcelable[] messages = getParcelableMessages(extras);
         if (messages != null && messages.length > 0) {
             for (Parcelable p : messages) {
@@ -184,8 +195,16 @@ public final class NotiService extends NotificationListenerService {
                     Bundle mb = (Bundle) p;
                     String msgText = charSeqStr(mb.getCharSequence("text"));
                     String msgSender = extractMessageSender(mb);
-                    long msgTime = EventRules.timestamp(mb.getLong("time", 0L), postTime);
+                    long rawTime = mb.getLong("time", 0L);
+                    long validTime = EventRules.timestamp(rawTime, 0L);
+                    long msgTime = validTime > 0L ? validTime : postTime;
                     if (!msgText.isEmpty()) {
+                        if (validTime == 0L) {
+                            if (missingTimeTexts.isEmpty()) {
+                                missingTimeTexts = new HashSet<String>();
+                            }
+                            missingTimeTexts.add(msgText);
+                        }
                         msgList.add(new EventRules.MessageEntry(msgSender, msgText, msgTime));
                     }
                 }
@@ -199,13 +218,15 @@ public final class NotiService extends NotificationListenerService {
 
         return new NotificationSnapshot(
                 pkg,
+                sbnKey,
                 postTime,
                 channelId,
                 category,
                 title,
                 conversationKey,
                 fallbackBody,
-                msgList);
+                msgList,
+                missingTimeTexts);
     }
 
     private void processSnapshotAsync(final NotificationSnapshot snap) {
@@ -216,13 +237,25 @@ public final class NotiService extends NotificationListenerService {
                     try {
                         storeNotification(snap);
                     } catch (Exception ignored) {
-                        // Never allow background notification worker thread to die silently.
                     }
                 }
             });
         } catch (RejectedExecutionException ignored) {
-            // Service is shutting down via onDestroy().
         }
+    }
+
+    private String getCachedDefaultSmsPkg() {
+        long now = System.currentTimeMillis();
+        if (now - lastSmsPkgCheckMs >= SMS_PKG_REFRESH_MS) {
+            try {
+                String defPkg = Telephony.Sms.getDefaultSmsPackage(this);
+                cachedDefaultSmsPkg = defPkg == null ? "" : defPkg;
+            } catch (Exception ignored) {
+                cachedDefaultSmsPkg = "";
+            }
+            lastSmsPkgCheckMs = now;
+        }
+        return cachedDefaultSmsPkg;
     }
 
     private void storeNotification(NotificationSnapshot snap) {
@@ -240,18 +273,25 @@ public final class NotiService extends NotificationListenerService {
                 snap.conversationKey,
                 snap.title,
                 snap.postTime);
+        boolean fromFallback = false;
         if (entries.isEmpty()) {
             if (snap.title.isEmpty() && snap.fallbackBody.isEmpty()) {
                 return;
             }
+            fromFallback = true;
             entries = Collections.singletonList(
                     new EventRules.MessageEntry(snap.title, snap.fallbackBody, snap.postTime));
         }
 
-        // Ensure key exists before building any encrypted envelope.
         if (Config.encryptText(this)) {
             Config.ensureNaruKey(this);
         }
+
+        boolean checkSmsDedup = Config.isFullVariant(this)
+                && Config.smsEnabled(this)
+                && checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
+        String defaultSmsPkg = checkSmsDedup ? getCachedDefaultSmsPkg() : "";
+        boolean isDefaultSmsApp = !defaultSmsPkg.isEmpty() && defaultSmsPkg.equals(snap.pkg);
 
         OutboxStore db = OutboxStore.get(this);
         Map<String, String> overrides = db.tagOverrides();
@@ -262,7 +302,18 @@ public final class NotiService extends NotificationListenerService {
             String effSender = entry.sender.isEmpty() ? snap.title : entry.sender;
             String canonical = EventRules.canonicalIdentityNoti(
                     snap.pkg, snap.conversationKey, effSender, entry.tsMs, entry.text);
-            if (isDuplicateSeen(canonical)) {
+            boolean isRepostCandidate = fromFallback
+                    || (entry.tsMs == snap.postTime && snap.missingTimeTexts.contains(entry.text));
+            String dedupKey = isRepostCandidate
+                    ? buildRepostDedupKey(snap.sbnKey, snap.pkg, snap.conversationKey, effSender, entry.text)
+                    : ("e|" + sha256Short(canonical));
+            if (isDuplicateSeen(dedupKey, isRepostCandidate, entry.tsMs)) {
+                continue;
+            }
+
+            // Only skip plain SMS already recorded by SmsReceiver; LMS/MMS/RCS stay intact.
+            if (isDefaultSmsApp && SmsDedup.isRecentSmsDuplicate(effSender, entry.text, entry.tsMs)) {
+                markSeenMessage(dedupKey, entry.tsMs);
                 continue;
             }
 
@@ -275,14 +326,14 @@ public final class NotiService extends NotificationListenerService {
                     entry.text,
                     overrides);
             if (EventRules.shouldDrop(tag, snap.pkg, excludedApps)) {
-                markSeenMessage(canonical);
+                markSeenMessage(dedupKey, entry.tsMs);
                 continue;
             }
 
             if (appLabel == null) {
                 appLabel = resolveAppLabel(snap.pkg);
             }
-            String groupKey = EventRules.groupKey(snap.pkg, snap.channelId, effSender);
+            String groupKey = EventRules.normalizedGroupKey(snap.pkg, snap.channelId, effSender);
             if ("unclassified".equals(tag)) {
                 db.upsertUnclassifiedGroup(
                         groupKey,
@@ -310,7 +361,7 @@ public final class NotiService extends NotificationListenerService {
                     tag,
                     canonical,
                     null);
-            markSeenMessage(canonical);
+            markSeenMessage(dedupKey, entry.tsMs);
             if (inserted) {
                 anyInserted = true;
             }
@@ -321,13 +372,53 @@ public final class NotiService extends NotificationListenerService {
         }
     }
 
-    private boolean isDuplicateSeen(String canonical) {
-        return canonical != null && seenMessages.containsKey(canonical);
+    private boolean isDuplicateSeen(String dedupKey, boolean isRepostCandidate, long tsMs) {
+        if (dedupKey == null || dedupKey.isEmpty()) {
+            return false;
+        }
+        Long prevTs = seenMessages.get(dedupKey);
+        if (prevTs == null) {
+            return false;
+        }
+        if (!isRepostCandidate) {
+            return true;
+        }
+        return Math.abs(tsMs - prevTs.longValue()) <= REPOST_DEDUP_WINDOW_MS;
     }
 
-    private void markSeenMessage(String canonical) {
-        if (canonical != null && !canonical.isEmpty()) {
-            seenMessages.put(canonical, Boolean.TRUE);
+    private void markSeenMessage(String dedupKey, long tsMs) {
+        if (dedupKey != null && !dedupKey.isEmpty()) {
+            seenMessages.put(dedupKey, Long.valueOf(tsMs));
+        }
+    }
+
+    private static String buildRepostDedupKey(
+            String sbnKey,
+            String pkg,
+            String conversationKey,
+            String sender,
+            String text) {
+        return "r|" + sbnKey + "|" + pkg + "|" + conversationKey + "|" + sender + "|" + sha256Short(text);
+    }
+
+    private static String sha256Short(String text) {
+        if (text == null || text.isEmpty()) {
+            return "0";
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(32);
+            for (int i = 0; i < 16; i++) {
+                int v = digest[i] & 0xFF;
+                if (v < 16) {
+                    sb.append('0');
+                }
+                sb.append(Integer.toHexString(v));
+            }
+            return sb.toString();
+        } catch (Exception ignored) {
+            return String.valueOf(text.hashCode());
         }
     }
 
@@ -371,7 +462,6 @@ public final class NotiService extends NotificationListenerService {
                 label = cs.toString();
             }
         } catch (Exception ignored) {
-            // Fall back to package name.
         }
         if (appLabels.size() >= MAX_APP_LABEL_CACHE) {
             appLabels.clear();

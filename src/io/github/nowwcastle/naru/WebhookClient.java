@@ -129,7 +129,7 @@ public final class WebhookClient {
                 m.put("conversation_key", Masker.maskText(ev.conversationKey));
                 m.put("sender", Masker.maskText(ev.sender));
                 m.put("title", Masker.maskText(ev.title));
-                m.put("body", Masker.maskText(ev.body));
+                m.put("body", Masker.maskBodyWithContext(ev.tag, ev.title, ev.body));
                 m.put("tag", ev.tag);
                 m.put("masked", Boolean.TRUE);
                 eventMaps.add(m);
@@ -254,12 +254,12 @@ public final class WebhookClient {
         return 1000L;
     }
 
-    private static String formatTextLine(WebhookEvent ev) {
+    public static String formatTextLine(WebhookEvent ev) {
         String tag = ev.tag.isEmpty() ? "unclassified" : ev.tag;
         String appLabel = ev.app.isEmpty() ? (ev.pkg.isEmpty() ? ev.kind : ev.pkg) : ev.app;
         String sender = Masker.maskText(ev.sender);
         String title = Masker.maskText(ev.title);
-        String body = Masker.maskText(ev.body);
+        String body = Masker.maskBodyWithContext(ev.tag, ev.title, ev.body);
 
         StringBuilder sb = new StringBuilder();
         sb.append('[').append(tag).append("] ").append(appLabel);

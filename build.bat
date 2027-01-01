@@ -160,6 +160,8 @@ for %%F in (
     "src\io\github\nowwcastle\naru\DriveClient.java"
     "src\io\github\nowwcastle\naru\OAuthPkce.java"
     "src\io\github\nowwcastle\naru\WebhookClient.java"
+    "src\io\github\nowwcastle\naru\PhoneOverridesCodec.java"
+    "src\io\github\nowwcastle\naru\SmsDedup.java"
 ) do (
     if not exist "%%~F" (
         echo [Naru][ERROR] Missing pure-Java source: %%~F
@@ -226,8 +228,6 @@ if errorlevel 1 exit /b 1
 copy /y "drive_kit\tools\naru_read.py" "build\%V%\assets\tools\naru_read.py" >nul
 if errorlevel 1 exit /b 1
 
-set "NARU_TMP_IS_FULL=%IS_FULL%"
-set "NARU_TMP_VARIANT=%V%"
 set "NARU_TMP_BC_PATH=build\%V%\gen\io\github\nowwcastle\naru\BuildConfig.java"
 set "NARU_TMP_MANIFEST=build\%V%\AndroidManifest.xml"
 copy /y "manifest\AndroidManifest.%V%.xml" "%NARU_TMP_MANIFEST%" >nul
@@ -235,7 +235,11 @@ if errorlevel 1 (
     echo [Naru][ERROR] Failed to copy manifest for %V%.
     exit /b 1
 )
-powershell -NoProfile -Command "$q=[string][char]34; $bs=[string][char]92; $cr=[string][char]13; $lf=[string][char]10; $utf8=New-Object System.Text.UTF8Encoding($false); $id=[Environment]::GetEnvironmentVariable('NARU_OAUTH_CLIENT_ID'); if($null -eq $id){$id=''}; $id=$id.Trim(); $esc=$id.Replace($bs,$bs+$bs).Replace($q,$bs+$q).Replace($cr,'').Replace($lf,''); $l4=('    static final boolean IS_FULL = '+$env:NARU_TMP_IS_FULL+';'); $l5=('    static final String VARIANT = '+$q+$env:NARU_TMP_VARIANT+$q+';'); $l6=('    static final String DEFAULT_OAUTH_CLIENT_ID = '+$q+$esc+$q+';'); $lines=@('package io.github.nowwcastle.naru;','','final class BuildConfig {',$l4,$l5,$l6,'}'); [IO.File]::WriteAllLines($env:NARU_TMP_BC_PATH,$lines,$utf8); $suf='.apps.googleusercontent.com'; if($id.ToLowerInvariant().EndsWith($suf) -and $id.Length -gt $suf.Length){ $pref=$id.Substring(0,$id.Length-$suf.Length).Trim().ToLowerInvariant(); if($pref -match '^[a-z0-9.+-]+$'){ $scheme='com.googleusercontent.apps.'+$pref; $xml=[IO.File]::ReadAllText($env:NARU_TMP_MANIFEST,$utf8); if($xml -notmatch [regex]::Escape($scheme)){ $nl=[Environment]::NewLine; $marker='        </activity>'; $flt='            <intent-filter>'+$nl+'                <action android:name='+$q+'android.intent.action.VIEW'+$q+'/>'+$nl+'                <category android:name='+$q+'android.intent.category.DEFAULT'+$q+'/>'+$nl+'                <category android:name='+$q+'android.intent.category.BROWSABLE'+$q+'/>'+$nl+'                <data android:scheme='+$q+$scheme+$q+' android:path='+$q+'/oauth2redirect'+$q+'/>'+$nl+'            </intent-filter>'+$nl+$marker; $idx=$xml.IndexOf($marker); if($idx -ge 0){ $xml=$xml.Substring(0,$idx)+$flt+$xml.Substring($idx+$marker.Length); [IO.File]::WriteAllText($env:NARU_TMP_MANIFEST,$xml,$utf8) } } } }"
+if not exist "tools\gen_build_config.ps1" (
+    echo [Naru][ERROR] Missing tools\gen_build_config.ps1
+    exit /b 1
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "tools\gen_build_config.ps1" -Variant "%V%" -IsFull "%IS_FULL%" -BuildConfigPath "%NARU_TMP_BC_PATH%" -ManifestPath "%NARU_TMP_MANIFEST%"
 if errorlevel 1 (
     echo [Naru][ERROR] Failed to generate BuildConfig.java / manifest for %V%.
     exit /b 1

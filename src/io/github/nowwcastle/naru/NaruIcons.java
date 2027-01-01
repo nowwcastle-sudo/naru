@@ -10,9 +10,6 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 
-/**
- * Crisp 1.5dp rounded-cap Canvas vector icons (zero emojis, zero raster PNGs, zero dependencies).
- */
 final class NaruIcons {
 
     static final int BRAND = 1;
@@ -21,9 +18,7 @@ final class NaruIcons {
     static final int CHECK_CIRCLE = 4;
     static final int SHIELD = 5;
     static final int KEY = 6;
-    static final int COPY = 7;
     static final int REFRESH = 8;
-    static final int IMPORT_DOC = 9;
     static final int FOLDER = 10;
     static final int LOCK = 11;
     static final int WEBHOOK = 12;
@@ -35,7 +30,6 @@ final class NaruIcons {
     static final int PLAY = 18;
     static final int MIC = 19;
     static final int WARN = 20;
-    static final int PLUS = 21;
     static final int TAG_OTP = 30;
     static final int TAG_PAYMENT = 31;
     static final int TAG_DELIVERY = 32;
@@ -200,20 +194,6 @@ final class NaruIcons {
                     cv.drawLine(14.5f, 8.8f, 16.8f, 11.1f, paint);
                     break;
                 }
-                case COPY: {
-                    cv.drawRoundRect(new RectF(9f, 9f, 19.5f, 19.5f), 2.5f, 2.5f, paint);
-                    Path p = new Path();
-                    p.moveTo(15f, 9f);
-                    p.lineTo(15f, 6.5f);
-                    p.quadTo(15f, 4.5f, 13f, 4.5f);
-                    p.lineTo(6.5f, 4.5f);
-                    p.quadTo(4.5f, 4.5f, 4.5f, 6.5f);
-                    p.lineTo(4.5f, 13f);
-                    p.quadTo(4.5f, 15f, 6.5f, 15f);
-                    p.lineTo(9f, 15f);
-                    cv.drawPath(p, paint);
-                    break;
-                }
                 case REFRESH: {
                     cv.drawArc(new RectF(4.5f, 4.5f, 19.5f, 19.5f), -35f, 250f, false, paint);
                     Path a1 = new Path();
@@ -226,23 +206,6 @@ final class NaruIcons {
                     a2.lineTo(5f, 16.4f);
                     a2.lineTo(9.5f, 15.8f);
                     cv.drawPath(a2, paint);
-                    break;
-                }
-                case IMPORT_DOC: {
-                    cv.drawLine(12f, 4f, 12f, 15f, paint);
-                    Path a = new Path();
-                    a.moveTo(7.5f, 11f);
-                    a.lineTo(12f, 15.5f);
-                    a.lineTo(16.5f, 11f);
-                    cv.drawPath(a, paint);
-                    Path tray = new Path();
-                    tray.moveTo(4.5f, 16f);
-                    tray.lineTo(4.5f, 18.5f);
-                    tray.quadTo(4.5f, 20f, 6f, 20f);
-                    tray.lineTo(18f, 20f);
-                    tray.quadTo(19.5f, 20f, 19.5f, 18.5f);
-                    tray.lineTo(19.5f, 16f);
-                    cv.drawPath(tray, paint);
                     break;
                 }
                 case FOLDER: {
@@ -339,11 +302,6 @@ final class NaruIcons {
                     cv.drawPath(p, paint);
                     cv.drawLine(12f, 9.8f, 12f, 14.2f, paint);
                     cv.drawCircle(12f, 16.8f, 0.9f, fill);
-                    break;
-                }
-                case PLUS: {
-                    cv.drawLine(12f, 5.5f, 12f, 18.5f, paint);
-                    cv.drawLine(5.5f, 12f, 18.5f, 12f, paint);
                     break;
                 }
                 case TAG_PAYMENT: {

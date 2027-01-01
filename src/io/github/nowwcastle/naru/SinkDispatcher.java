@@ -15,10 +15,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
-/**
- * Coordinates independent delivery lanes (DRIVE_EVENTS, DRIVE_AUDIO, WEBHOOK)
- * with PARTIAL_WAKE_LOCK + AlarmManager wakeups and per-lane backoff.
- */
 public final class SinkDispatcher {
 
     public static final String ACTION_WAKE_DRIVE_EVENTS = "io.github.nowwcastle.naru.WAKE_DRIVE_EVENTS";
@@ -65,18 +61,23 @@ public final class SinkDispatcher {
         int attempts;
         ScheduledFuture<?> future;
 
-        Lane(
-                String wakeTag,
-                String wakeAction,
-                int requestCode,
-                boolean allowWhileIdle,
-                long wakeTimeoutMs) {
+        Lane(String wakeTag, String wakeAction, int requestCode,
+                boolean allowWhileIdle, long wakeTimeoutMs) {
             this.wakeTag = wakeTag;
             this.wakeAction = wakeAction;
             this.requestCode = requestCode;
             this.allowWhileIdle = allowWhileIdle;
             this.wakeTimeoutMs = wakeTimeoutMs;
         }
+    }
+
+    private static boolean isAudioReady(Context c) {
+        if (!Config.audioEnabled(c)) {
+            return false;
+        }
+        String treeUri = Config.safTreeUri(c);
+        return treeUri != null && !treeUri.isEmpty()
+                && SafAudioCollector.hasPersistedSafPermission(c, treeUri);
     }
 
     public static void onEventQueued(Context c) {
@@ -88,7 +89,7 @@ public final class SinkDispatcher {
             scheduleLane(app, DRIVE_EVENTS_LANE, delay, new Runnable() {
                 @Override
                 public void run() {
-                    drainDriveEvents(app);
+                    drainDriveEvents(app, false);
                 }
             });
         }
@@ -115,6 +116,38 @@ public final class SinkDispatcher {
         }
     }
 
+    public static void syncNow(Context c) {
+        Context app = c.getApplicationContext();
+        if (DRIVE_SINK.isEnabled(app)) {
+            resetBackoff(DRIVE_EVENTS_LANE);
+            scheduleLane(app, DRIVE_EVENTS_LANE, 0L, new Runnable() {
+                @Override
+                public void run() {
+                    drainDriveEvents(app, true);
+                }
+            });
+            if (isAudioReady(app)) {
+                resetBackoff(DRIVE_AUDIO_LANE);
+                scheduleLane(app, DRIVE_AUDIO_LANE, 0L, new Runnable() {
+                    @Override
+                    public void run() {
+                        drainDriveAudio(app);
+                    }
+                });
+            }
+        }
+        if (WEBHOOK_SINK.isEnabled(app)) {
+            resetBackoff(WEBHOOK_LANE);
+            scheduleLane(app, WEBHOOK_LANE, 0L, new Runnable() {
+                @Override
+                public void run() {
+                    drainWebhook(app);
+                }
+            });
+        }
+        BridgeService.refresh(app);
+    }
+
     public static void kickAll(Context c) {
         Context app = c.getApplicationContext();
         if (DRIVE_SINK.isEnabled(app)) {
@@ -122,10 +155,10 @@ public final class SinkDispatcher {
             scheduleLane(app, DRIVE_EVENTS_LANE, 0L, new Runnable() {
                 @Override
                 public void run() {
-                    drainDriveEvents(app);
+                    drainDriveEvents(app, false);
                 }
             });
-            if (Config.audioEnabled(app)) {
+            if (isAudioReady(app)) {
                 resetBackoff(DRIVE_AUDIO_LANE);
                 scheduleLane(app, DRIVE_AUDIO_LANE, 0L, new Runnable() {
                     @Override
@@ -149,7 +182,7 @@ public final class SinkDispatcher {
 
     public static void kickAudio(Context c) {
         Context app = c.getApplicationContext();
-        if (DRIVE_SINK.isEnabled(app) && Config.audioEnabled(app)) {
+        if (DRIVE_SINK.isEnabled(app) && isAudioReady(app)) {
             resetBackoff(DRIVE_AUDIO_LANE);
             scheduleLane(app, DRIVE_AUDIO_LANE, 0L, new Runnable() {
                 @Override
@@ -170,7 +203,7 @@ public final class SinkDispatcher {
         scheduleLane(app, DRIVE_EVENTS_LANE, 0L, new Runnable() {
             @Override
             public void run() {
-                drainDriveEvents(app);
+                drainDriveEvents(app, false);
             }
         });
     }
@@ -182,18 +215,20 @@ public final class SinkDispatcher {
                 scheduleLane(app, DRIVE_EVENTS_LANE, 0L, new Runnable() {
                     @Override
                     public void run() {
-                        drainDriveEvents(app);
+                        drainDriveEvents(app, false);
                     }
                 });
             }
         } else if (ACTION_WAKE_DRIVE_AUDIO.equals(action)) {
-            if (DRIVE_SINK.isEnabled(app) && Config.audioEnabled(app)) {
+            if (DRIVE_SINK.isEnabled(app) && isAudioReady(app)) {
                 scheduleLane(app, DRIVE_AUDIO_LANE, 0L, new Runnable() {
                     @Override
                     public void run() {
                         drainDriveAudio(app);
                     }
                 });
+            } else {
+                cancelAlarm(app, DRIVE_AUDIO_LANE);
             }
         } else if (ACTION_WAKE_WEBHOOK.equals(action)) {
             if (WEBHOOK_SINK.isEnabled(app)) {
@@ -208,10 +243,7 @@ public final class SinkDispatcher {
     }
 
     private static void scheduleLane(
-            final Context c,
-            final Lane lane,
-            long requestedDelayMs,
-            final Runnable task) {
+            final Context c, final Lane lane, long requestedDelayMs, final Runnable task) {
         long now = System.currentTimeMillis();
         long clampedDelay = Math.max(0L, requestedDelayMs);
         long effectiveDelay;
@@ -301,10 +333,7 @@ public final class SinkDispatcher {
     }
 
     private static Runnable wrapWithWakeLock(
-            final Context c,
-            final Lane lane,
-            final Runnable task,
-            final PowerManager.WakeLock wl) {
+            final Context c, final Lane lane, final Runnable task, final PowerManager.WakeLock wl) {
         return new Runnable() {
             @Override
             public void run() {
@@ -333,7 +362,29 @@ public final class SinkDispatcher {
         };
     }
 
-    private static void drainDriveEvents(Context c) {
+    private static String classifyDriveError(Throwable t) {
+        if (t instanceof GoogleDriveSink.CacheIoException) {
+            return Config.ERR_CACHE_IO;
+        }
+        if (t instanceof DriveException) {
+            int status = ((DriveException) t).status;
+            if (status == 401) {
+                return Config.ERR_AUTH_401;
+            }
+            if (status == 403 || status == 404) {
+                return Config.ERR_SCOPE_403_404;
+            }
+            if (status == 429) {
+                return Config.ERR_RATE_429;
+            }
+            if (status >= 500 && status < 600) {
+                return Config.ERR_SERVER_5XX;
+            }
+        }
+        return Config.ERR_NET_IO;
+    }
+
+    private static void drainDriveEvents(Context c, boolean forcePullOverrides) {
         if (!DRIVE_SINK.isEnabled(c)) {
             return;
         }
@@ -347,35 +398,50 @@ public final class SinkDispatcher {
                 }
                 DRIVE_SINK.sendEvents(c, batch);
             }
+            if (forcePullOverrides) {
+                DRIVE_SINK.pullRemoteOverridesIfDue(c, true);
+            }
+            Config.recordDriveSuccess(c, System.currentTimeMillis());
             synchronized (DRIVE_EVENTS_LANE.lock) {
                 DRIVE_EVENTS_LANE.attempts = 0;
                 DRIVE_EVENTS_LANE.notBeforeMs = 0L;
             }
             db.purge(DriveRules.dayKey(System.currentTimeMillis()), protectedSinkIds(c));
             cancelAlarm(c, DRIVE_EVENTS_LANE);
+        } catch (GoogleDriveSink.CacheIoException e) {
+            Config.recordDriveError(c, Config.ERR_CACHE_IO, e.getMessage(), System.currentTimeMillis());
+            scheduleBackoff(c, DRIVE_EVENTS_LANE, 0, 0L);
         } catch (DriveException e) {
+            Config.recordDriveError(c, classifyDriveError(e), e.getMessage(), System.currentTimeMillis());
             scheduleBackoff(c, DRIVE_EVENTS_LANE, e.status, e.retryAfterMs);
         } catch (IOException e) {
+            Config.recordDriveError(c, Config.ERR_NET_IO, e.getMessage(), System.currentTimeMillis());
             scheduleBackoff(c, DRIVE_EVENTS_LANE, 0, 0L);
         } catch (Exception e) {
+            Config.recordDriveError(c, classifyDriveError(e), e.getMessage(), System.currentTimeMillis());
             scheduleBackoff(c, DRIVE_EVENTS_LANE, 0, 0L);
         }
     }
 
     private static void drainDriveAudio(Context c) {
-        if (!DRIVE_SINK.isEnabled(c) || !Config.audioEnabled(c)) {
+        if (!DRIVE_SINK.isEnabled(c) || !isAudioReady(c)) {
+            cancelAlarm(c, DRIVE_AUDIO_LANE);
             return;
         }
         OutboxStore db = OutboxStore.get(c);
         SafAudioCollector.ScanResult scanResult = SafAudioCollector.scan(c);
         try {
-            while (DRIVE_SINK.isEnabled(c) && Config.audioEnabled(c)) {
+            while (DRIVE_SINK.isEnabled(c) && isAudioReady(c)) {
                 long now = System.currentTimeMillis();
                 OutboxStore.AudioUploadRow next = db.nextAudioUpload(now);
                 if (next == null) {
                     break;
                 }
                 DRIVE_SINK.uploadNextAudio(c, db);
+            }
+            if (!isAudioReady(c)) {
+                cancelAlarm(c, DRIVE_AUDIO_LANE);
+                return;
             }
             synchronized (DRIVE_AUDIO_LANE.lock) {
                 DRIVE_AUDIO_LANE.attempts = 0;
@@ -447,8 +513,6 @@ public final class SinkDispatcher {
 
     public static List<String> protectedSinkIds(Context c) {
         List<String> ids = new ArrayList<String>();
-        // Always protect gdrive cursor if Drive is connected OR if no sink is configured yet
-        // (prevents deleting buffered events before Step 2 onboarding finishes).
         if (Config.isDriveConnected(c) || !Config.webhookEnabled(c)) {
             ids.add(OutboxStore.SINK_GDRIVE);
         }

@@ -10,10 +10,6 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/**
- * SMS BroadcastReceiver (registered ONLY in AndroidManifest.full.xml).
- * Guarded by Config.isFullVariant(c) && Config.enabled(c) && Config.smsEnabled(c).
- */
 public final class SmsReceiver extends BroadcastReceiver {
 
     private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
@@ -83,7 +79,6 @@ public final class SmsReceiver extends BroadcastReceiver {
                 try {
                     processGrouped(appCtx, grouped);
                 } catch (Exception ignored) {
-                    // Never allow SMS worker thread to crash receiver.
                 } finally {
                     pr.finish();
                 }
@@ -107,7 +102,7 @@ public final class SmsReceiver extends BroadcastReceiver {
             if (body.isEmpty() && acc.sender.isEmpty()) {
                 continue;
             }
-            String groupKey = EventRules.groupKey("", "sms", acc.sender);
+            String groupKey = EventRules.normalizedGroupKey("", "sms", acc.sender);
             String tag = EventRules.resolveTag(groupKey, "msg", acc.sender, body, db.tagOverrides());
             if ("ignore".equals(tag)) {
                 continue;
@@ -117,6 +112,7 @@ public final class SmsReceiver extends BroadcastReceiver {
                         groupKey, "", "SMS", "sms", acc.sender, acc.sender, body, acc.smscMs);
             }
 
+            SmsDedup.recordSms(acc.sender, body, acc.smscMs);
             String canonical = EventRules.canonicalIdentitySms(acc.sender, acc.smscMs, body);
             boolean inserted = db.enqueueBuiltEvent(
                     c,

@@ -40,21 +40,25 @@ public final class Masker {
             "(\\d{4}[-\\s]\\d{4}|\\d{3}[-\\s]\\d{3}|\\d{2}\\s\\d{2}\\s\\d{2}|\\d{4,8})";
     private static final String OTP_EXPIRY_HINT =
             "(?:\\([^)\\r\\n]{0,24}\\)|(?:유효\\s*시간\\s*)?\\d+\\s*(?:분|초)(?:\\s*(?:안에|이내|내))?|(?:expires?\\s+in\\s+)?\\d+\\s*(?:min(?:utes?)?|sec(?:onds?)?|m|s)(?:\\s+left)?)";
+    private static final String OTP_TRAILING_GUARD =
+            "(?!-?\\d|:\\d|,\\d|\\.\\d|(?:원|년|월|일|시|분|초|건|회|명|개)|(?i)\\s*(?:KRW|USD|EUR|JPY|Won)\\b)";
     private static final Pattern OTP_KW_DETECT = Pattern.compile("(?i)" + OTP_KEYWORDS);
     private static final Pattern OTP_PREFIXED_CODE = Pattern.compile("(?i)(?<!\\w)(G-\\d{4,8})(?!\\d)");
     private static final Pattern OTP_AFTER_KEYWORD = Pattern.compile(
             "(?i)(" + OTP_KEYWORDS
                     + "(?:[^\\r\\n0-9]{0,24}" + OTP_EXPIRY_HINT + ")?"
                     + "[^\\r\\n0-9]{0,36}(?:\\r?\\n[^\\r\\n0-9]{0,16})?)"
-                    + "(?<!\\d)(?<!\\d-)" + OTP_CODE_TOKEN + "(?!-?\\d)"
+                    + "(?<!\\d)(?<!\\d-)" + OTP_CODE_TOKEN + OTP_TRAILING_GUARD
     );
     private static final Pattern OTP_BEFORE_KEYWORD = Pattern.compile(
-            "(?i)(?<!\\d)(?<!\\d-)" + OTP_CODE_TOKEN + "(?!-?\\d)(?=[\\s\\]\\)\"']{0,10}(?:은|는|이|가)?[\\s\\]\\)\"':-]{0,12}"
+            "(?i)(?<!\\d)(?<!\\d-)" + OTP_CODE_TOKEN + OTP_TRAILING_GUARD
+                    + "(?=[\\s\\]\\)\"']{0,10}(?:은|는|이|가)?[\\s\\]\\)\"':-]{0,12}"
                     + "(?:is\\s+your\\s+(?:google\\s+|one-?time\\s+)?(?:otp|code|verification|passcode|security)|"
                     + OTP_KEYWORDS + "))"
     );
     private static final Pattern OTP_STANDALONE_CODE = Pattern.compile(
-            "(?<![\\d:-])(?<!\\d-)" + OTP_CODE_TOKEN + "(?!-?\\d|:\\d)"
+            "(?<![\\d:-])(?<!\\d-)(?<!(?:KRW|USD|EUR|JPY|Won)\\s)" + OTP_CODE_TOKEN + OTP_TRAILING_GUARD,
+            Pattern.CASE_INSENSITIVE
     );
 
     private static final String BANK_KW =
@@ -119,7 +123,7 @@ public final class Masker {
             return masked;
         }
         masked = OTP_PREFIXED_CODE.matcher(masked).replaceAll(TOKEN_OTP);
-        return OTP_STANDALONE_CODE.matcher(masked).replaceAll(TOKEN_OTP);
+        return replaceStandaloneOtp(masked);
     }
 
     public static MaskResult mask(String text) {
@@ -157,13 +161,32 @@ public final class Masker {
         return sb.toString();
     }
 
+    private static String replaceStandaloneOtp(String input) {
+        Matcher m = OTP_STANDALONE_CODE.matcher(input);
+        StringBuffer sb = new StringBuffer();
+        boolean found = false;
+        while (m.find()) {
+            found = true;
+            String token = m.group(1);
+            String repl = SHORT_PHONE_KR.matcher(token).matches() ? token : TOKEN_OTP;
+            m.appendReplacement(sb, Matcher.quoteReplacement(repl));
+        }
+        if (!found) {
+            return input;
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
     private static String replaceOtpAfterKeyword(String input) {
         Matcher m = OTP_AFTER_KEYWORD.matcher(input);
         StringBuffer sb = new StringBuffer();
         boolean found = false;
         while (m.find()) {
             found = true;
-            m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1) + TOKEN_OTP));
+            String token = m.group(2);
+            String repl = SHORT_PHONE_KR.matcher(token).matches() ? token : TOKEN_OTP;
+            m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1) + repl));
         }
         if (!found) {
             return input;

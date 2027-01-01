@@ -1,10 +1,13 @@
 package io.github.nowwcastle.naru;
 
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -23,27 +26,77 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Tab 2 renderer: tactile Triage Workbench with pinned search bar, per-render cached
- * app icons, recessed notification previews, 2-tier scope selector, double-tap-safe
- * card dismiss animations, and 48dp semantic vector-icon tag chips.
- */
 final class QuickFixTab {
 
     private static final int CHIPS_PER_ROW = 3;
+    private static final int SEG_UNCLASSIFIED = 0;
+    private static final int SEG_RULES = 1;
+    private static final int SCOPE_SENDER = 0;
+    private static final int SCOPE_CHANNEL = 1;
+    private static final int SCOPE_APP = 2;
+    private static final long UNDO_TIMEOUT_MS = 5_000L;
+
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final ExecutorService BG_EXEC = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread th = new Thread(r, "naru-quickfix-db");
+            th.setDaemon(true);
+            return th;
+        }
+    });
+    private static final AtomicInteger RENDER_GEN = new AtomicInteger(0);
+    private static final AtomicInteger UNDO_GEN = new AtomicInteger(0);
+
+    private static int activeSegment = SEG_UNCLASSIFIED;
     private static String activeFilter = "";
+
+    private static List<OutboxStore.UnclassifiedGroupRow> cachedGroups =
+            new ArrayList<OutboxStore.UnclassifiedGroupRow>();
+    private static List<OutboxStore.TagOverrideRow> cachedRules =
+            new ArrayList<OutboxStore.TagOverrideRow>();
+
+    private static PendingUndo pendingUndo;
+    private static Runnable pendingUndoHideTask;
 
     interface Host {
         void applyTagChoice(OutboxStore.UnclassifiedGroupRow group, String overrideKey, String tag, boolean isWildcard);
         void toast(String msg);
     }
 
-    private QuickFixTab() {}
+    private static final class PendingUndo {
+        final int gen;
+        final long expiresAtMs;
+        final String message;
+        final String appliedKey;
+        final boolean restoreGroupRow;
+        final OutboxStore.UnclassifiedGroupRow groupSnapshot;
+        final OutboxStore.TagOverrideRow prevOverride;
 
-    static void clearFilter() {
-        activeFilter = "";
+        PendingUndo(
+                int gen,
+                long expiresAtMs,
+                String message,
+                String appliedKey,
+                boolean restoreGroupRow,
+                OutboxStore.UnclassifiedGroupRow groupSnapshot,
+                OutboxStore.TagOverrideRow prevOverride) {
+            this.gen = gen;
+            this.expiresAtMs = expiresAtMs;
+            this.message = message;
+            this.appliedKey = appliedKey;
+            this.restoreGroupRow = restoreGroupRow;
+            this.groupSnapshot = groupSnapshot;
+            this.prevOverride = prevOverride;
+        }
     }
+
+    private QuickFixTab() {}
 
     static void render(
             final Context c,
@@ -51,43 +104,211 @@ final class QuickFixTab {
             final FrameLayout pinnedHeader,
             final LinearLayout parent) {
         final NaruTheme t = NaruTheme.of(c);
-        final List<OutboxStore.UnclassifiedGroupRow> allGroups =
-                OutboxStore.get(c).listUnclassifiedGroups();
-        if (allGroups.isEmpty()) {
-            activeFilter = "";
-        }
+        final Context appCtx = c.getApplicationContext();
+        final int gen = RENDER_GEN.incrementAndGet();
         final Map<String, Drawable> iconCache = new HashMap<String, Drawable>();
+
         final LinearLayout listHost = new LinearLayout(c);
         listHost.setOrientation(LinearLayout.VERTICAL);
 
-        if (pinnedHeader != null) {
-            pinnedHeader.removeAllViews();
-            if (!allGroups.isEmpty()) {
-                pinnedHeader.setVisibility(View.VISIBLE);
-                pinnedHeader.addView(makeSearchBar(c, t, allGroups, iconCache, host, listHost));
-            } else {
-                pinnedHeader.setVisibility(View.GONE);
-            }
-        } else if (!allGroups.isEmpty()) {
-            parent.addView(makeSearchBar(c, t, allGroups, iconCache, host, listHost));
-        }
-
-        TextView intro = UiKit.makeSmallLabel(
-                c, "최근 48시간 미분류 알림 그룹 (최대 50개). 태그를 지정하면 즉시 반영되고 AI 피드백으로 단방향 전달됩니다.");
+        final TextView intro = UiKit.makeSmallLabel(c, introText(activeSegment));
         parent.addView(intro);
-
         parent.addView(listHost, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        populateCards(c, t, host, listHost, allGroups, iconCache, activeFilter);
+
+        final LinearLayout headerStack = new LinearLayout(c);
+        headerStack.setOrientation(LinearLayout.VERTICAL);
+
+        final Button unclSegBtn = new Button(c);
+        final Button rulesSegBtn = new Button(c);
+        final LinearLayout segTray = buildSegmentToggle(
+                c, t, unclSegBtn, rulesSegBtn, cachedGroups.size(), cachedRules.size());
+        headerStack.addView(segTray);
+
+        final LinearLayout undoBarSlot = new LinearLayout(c);
+        undoBarSlot.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams uSlotLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        uSlotLp.topMargin = UiKit.dp(c, 8);
+        headerStack.addView(undoBarSlot, uSlotLp);
+
+        final LinearLayout searchHolder = new LinearLayout(c);
+        searchHolder.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams sHoldLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sHoldLp.topMargin = UiKit.dp(c, 8);
+        headerStack.addView(searchHolder, sHoldLp);
+
+        final EditText[] searchInputRef = new EditText[1];
+        LinearLayout searchBar = makeSearchBar(c, t, searchInputRef, new Runnable() {
+            @Override
+            public void run() {
+                populateActiveSegment(c, t, host, listHost, iconCache, undoBarSlot,
+                        unclSegBtn, rulesSegBtn, searchHolder, gen);
+            }
+        });
+        searchHolder.addView(searchBar);
+
+        if (pinnedHeader != null) {
+            pinnedHeader.removeAllViews();
+            pinnedHeader.setVisibility(View.VISIBLE);
+            pinnedHeader.addView(headerStack);
+        } else {
+            parent.addView(headerStack, 0);
+        }
+
+        final View.OnClickListener switchToUncl = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activeSegment == SEG_UNCLASSIFIED) {
+                    return;
+                }
+                activeSegment = SEG_UNCLASSIFIED;
+                updateSegmentLabels(c, unclSegBtn, rulesSegBtn, cachedGroups.size(), cachedRules.size());
+                intro.setText(introText(activeSegment));
+                updateSearchVisibility(searchHolder);
+                populateActiveSegment(c, t, host, listHost, iconCache, undoBarSlot,
+                        unclSegBtn, rulesSegBtn, searchHolder, gen);
+            }
+        };
+        final View.OnClickListener switchToRules = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activeSegment == SEG_RULES) {
+                    return;
+                }
+                activeSegment = SEG_RULES;
+                updateSegmentLabels(c, unclSegBtn, rulesSegBtn, cachedGroups.size(), cachedRules.size());
+                intro.setText(introText(activeSegment));
+                updateSearchVisibility(searchHolder);
+                populateActiveSegment(c, t, host, listHost, iconCache, undoBarSlot,
+                        unclSegBtn, rulesSegBtn, searchHolder, gen);
+            }
+        };
+        unclSegBtn.setOnClickListener(switchToUncl);
+        rulesSegBtn.setOnClickListener(switchToRules);
+        NaruMotion.attachPressFeedback(unclSegBtn);
+        NaruMotion.attachPressFeedback(rulesSegBtn);
+
+        renderUndoBar(c, t, host, undoBarSlot, listHost, iconCache, unclSegBtn, rulesSegBtn, searchHolder, gen);
+        updateSearchVisibility(searchHolder);
+        populateActiveSegment(c, t, host, listHost, iconCache, undoBarSlot,
+                unclSegBtn, rulesSegBtn, searchHolder, gen);
+
+        BG_EXEC.execute(new Runnable() {
+            @Override
+            public void run() {
+                OutboxStore db = OutboxStore.get(appCtx);
+                final List<OutboxStore.UnclassifiedGroupRow> groups = db.listUnclassifiedGroups();
+                final List<OutboxStore.TagOverrideRow> rules = db.listTagOverrides();
+                MAIN_HANDLER.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (RENDER_GEN.get() != gen) {
+                            return;
+                        }
+                        cachedGroups = groups;
+                        cachedRules = rules;
+                        if (activeSegment == SEG_UNCLASSIFIED && groups.isEmpty() && !activeFilter.isEmpty()) {
+                            activeFilter = "";
+                            if (searchInputRef[0] != null) {
+                                searchInputRef[0].setText("");
+                            }
+                        }
+                        updateSegmentLabels(c, unclSegBtn, rulesSegBtn, groups.size(), rules.size());
+                        updateSearchVisibility(searchHolder);
+                        renderUndoBar(c, t, host, undoBarSlot, listHost, iconCache,
+                                unclSegBtn, rulesSegBtn, searchHolder, gen);
+                        populateActiveSegment(c, t, host, listHost, iconCache, undoBarSlot,
+                                unclSegBtn, rulesSegBtn, searchHolder, gen);
+                    }
+                });
+            }
+        });
+    }
+
+    private static void reloadAsync(
+            final Context c,
+            final NaruTheme t,
+            final Host host,
+            final LinearLayout listHost,
+            final Map<String, Drawable> iconCache,
+            final LinearLayout undoBarSlot,
+            final Button unclSegBtn,
+            final Button rulesSegBtn,
+            final LinearLayout searchHolder,
+            final int gen) {
+        final Context appCtx = c.getApplicationContext();
+        BG_EXEC.execute(new Runnable() {
+            @Override
+            public void run() {
+                OutboxStore db = OutboxStore.get(appCtx);
+                final List<OutboxStore.UnclassifiedGroupRow> groups = db.listUnclassifiedGroups();
+                final List<OutboxStore.TagOverrideRow> rules = db.listTagOverrides();
+                MAIN_HANDLER.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (RENDER_GEN.get() != gen) {
+                            return;
+                        }
+                        cachedGroups = groups;
+                        cachedRules = rules;
+                        updateSegmentLabels(c, unclSegBtn, rulesSegBtn, groups.size(), rules.size());
+                        updateSearchVisibility(searchHolder);
+                        renderUndoBar(c, t, host, undoBarSlot, listHost, iconCache,
+                                unclSegBtn, rulesSegBtn, searchHolder, gen);
+                        populateActiveSegment(c, t, host, listHost, iconCache, undoBarSlot,
+                                unclSegBtn, rulesSegBtn, searchHolder, gen);
+                    }
+                });
+            }
+        });
+    }
+
+    private static String introText(int segment) {
+        if (segment == SEG_RULES) {
+            return "적용 중인 태그 규칙 목록입니다. 직접 추가한 규칙은 바로 삭제할 수 있습니다.";
+        }
+        return "최근 48시간 미분류 알림 그룹 (최대 50개). 태그를 지정하면 즉시 반영되고 AI 피드백으로 단방향 전달됩니다.";
+    }
+
+    private static LinearLayout buildSegmentToggle(
+            Context c, NaruTheme t, Button unclBtn, Button rulesBtn, int unclCount, int rulesCount) {
+        LinearLayout tray = new LinearLayout(c);
+        tray.setOrientation(LinearLayout.HORIZONTAL);
+        tray.setBackground(NaruTheme.pill(c, t.tray, t.stroke));
+        int p = UiKit.dp(c, 4);
+        tray.setPadding(p, p, p, p);
+
+        updateSegmentLabels(c, unclBtn, rulesBtn, unclCount, rulesCount);
+
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        leftLp.rightMargin = UiKit.dp(c, 6);
+        tray.addView(unclBtn, leftLp);
+        tray.addView(rulesBtn, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return tray;
+    }
+
+    private static void updateSegmentLabels(
+            Context c, Button unclBtn, Button rulesBtn, int unclCount, int rulesCount) {
+        unclBtn.setText("미분류 (" + unclCount + ")");
+        rulesBtn.setText("적용 규칙 (" + rulesCount + ")");
+        UiKit.styleScopeSegment(c, unclBtn, activeSegment == SEG_UNCLASSIFIED);
+        UiKit.styleScopeSegment(c, rulesBtn, activeSegment == SEG_RULES);
+    }
+
+    private static void updateSearchVisibility(LinearLayout searchHolder) {
+        boolean hasData = activeSegment == SEG_UNCLASSIFIED ? !cachedGroups.isEmpty() : !cachedRules.isEmpty();
+        searchHolder.setVisibility(hasData ? View.VISIBLE : View.GONE);
     }
 
     private static LinearLayout makeSearchBar(
             final Context c,
             final NaruTheme t,
-            final List<OutboxStore.UnclassifiedGroupRow> allGroups,
-            final Map<String, Drawable> iconCache,
-            final Host host,
-            final LinearLayout listHost) {
+            EditText[] inputOut,
+            final Runnable onFilterChanged) {
         LinearLayout bar = new LinearLayout(c);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -108,8 +329,8 @@ final class QuickFixTab {
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         input.setTextColor(t.text);
         input.setHintTextColor(t.textMuted);
-        input.setHint("앱·발신자·내용 검색");
-        input.setContentDescription("앱, 발신자 또는 내용으로 미분류 알림 검색");
+        input.setHint("앱·발신자·태그 검색");
+        input.setContentDescription("앱, 발신자 또는 태그 검색");
         input.setMinimumHeight(UiKit.dp(c, 44));
         input.setPadding(0, UiKit.dp(c, 6), 0, UiKit.dp(c, 6));
         input.setText(activeFilter);
@@ -117,6 +338,7 @@ final class QuickFixTab {
             input.setSelection(activeFilter.length());
         }
         bar.addView(input, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        inputOut[0] = input;
 
         final FrameLayout clearBtn = new FrameLayout(c);
         clearBtn.setClickable(true);
@@ -149,32 +371,51 @@ final class QuickFixTab {
                 String q = s == null ? "" : s.toString();
                 activeFilter = q;
                 clearBtn.setVisibility(q.trim().isEmpty() ? View.GONE : View.VISIBLE);
-                populateCards(c, t, host, listHost, allGroups, iconCache, q);
+                onFilterChanged.run();
             }
         });
-
         return bar;
     }
 
-    private static void populateCards(
+    private static void populateActiveSegment(
             Context c,
             NaruTheme t,
             Host host,
             LinearLayout listHost,
-            List<OutboxStore.UnclassifiedGroupRow> allGroups,
             Map<String, Drawable> iconCache,
-            String query) {
+            LinearLayout undoBarSlot,
+            Button unclSegBtn,
+            Button rulesSegBtn,
+            LinearLayout searchHolder,
+            int gen) {
         listHost.removeAllViews();
-        String needle = query == null ? "" : query.trim().toLowerCase(Locale.US);
+        String needle = activeFilter == null ? "" : activeFilter.trim().toLowerCase(Locale.US);
+        if (activeSegment == SEG_RULES) {
+            List<OutboxStore.TagOverrideRow> filtered = new ArrayList<OutboxStore.TagOverrideRow>();
+            for (OutboxStore.TagOverrideRow r : cachedRules) {
+                if (needle.isEmpty() || matchesRuleQuery(c, r, needle)) {
+                    filtered.add(r);
+                }
+            }
+            if (filtered.isEmpty()) {
+                renderEmptyState(c, t, listHost, cachedRules.isEmpty(), true);
+                return;
+            }
+            for (OutboxStore.TagOverrideRow r : filtered) {
+                renderRuleCard(c, t, host, listHost, undoBarSlot, unclSegBtn, rulesSegBtn,
+                        searchHolder, iconCache, r, gen);
+            }
+            return;
+        }
+
         List<OutboxStore.UnclassifiedGroupRow> filtered = new ArrayList<OutboxStore.UnclassifiedGroupRow>();
-        for (OutboxStore.UnclassifiedGroupRow g : allGroups) {
+        for (OutboxStore.UnclassifiedGroupRow g : cachedGroups) {
             if (needle.isEmpty() || matchesQuery(g, needle)) {
                 filtered.add(g);
             }
         }
-
         if (filtered.isEmpty()) {
-            renderEmptyState(c, t, listHost, allGroups.isEmpty());
+            renderEmptyState(c, t, listHost, cachedGroups.isEmpty(), false);
             return;
         }
         for (OutboxStore.UnclassifiedGroupRow g : filtered) {
@@ -191,12 +432,43 @@ final class QuickFixTab {
                 || containsLower(g.sampleBody, q);
     }
 
+    private static boolean matchesRuleQuery(Context c, OutboxStore.TagOverrideRow r, String q) {
+        String pkg = extractPackage(r.groupKey);
+        String appLabel = pkg.isEmpty() ? "" : UiKit.resolveAppLabel(c, pkg);
+        String sourceBadge = OutboxStore.SOURCE_REMOTE.equals(r.source) ? "ai" : "직접";
+        return containsLower(r.groupKey, q)
+                || containsLower(r.tag, q)
+                || containsLower(appLabel, q)
+                || containsLower(sourceBadge, q);
+    }
+
     private static boolean containsLower(String src, String needle) {
         return src != null && src.toLowerCase(Locale.US).contains(needle);
     }
 
+    private static String extractPackage(String groupKey) {
+        if (groupKey == null) {
+            return "";
+        }
+        int bar = groupKey.indexOf('|');
+        return bar >= 0 ? groupKey.substring(0, bar) : groupKey;
+    }
+
+    private static String scopeLabelForRuleKey(String groupKey) {
+        if (groupKey == null) {
+            return "발신자 지정";
+        }
+        if (groupKey.endsWith("|*|*")) {
+            return "앱 전체";
+        }
+        if (groupKey.endsWith("|*")) {
+            return "앱·채널 전체";
+        }
+        return "발신자 지정";
+    }
+
     private static void renderEmptyState(
-            Context c, NaruTheme t, LinearLayout parent, boolean queueZero) {
+            Context c, NaruTheme t, LinearLayout parent, boolean emptyAll, boolean rulesMode) {
         LinearLayout card = UiKit.makeCard(c, parent);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         card.setPadding(UiKit.dp(c, 20), UiKit.dp(c, 28), UiKit.dp(c, 20), UiKit.dp(c, 28));
@@ -205,7 +477,7 @@ final class QuickFixTab {
         iconWrap.setBackground(NaruTheme.stroked(c, t.accentSoft, t.strokeStrong, 14, 1));
         ImageView iv = new ImageView(c);
         iv.setImageDrawable(NaruIcons.icon(
-                c, queueZero ? NaruIcons.CHECK_CIRCLE : NaruIcons.SEARCH, t.accent));
+                c, emptyAll ? NaruIcons.CHECK_CIRCLE : NaruIcons.SEARCH, t.accent));
         iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         iconWrap.addView(iv, new FrameLayout.LayoutParams(
                 UiKit.dp(c, 24), UiKit.dp(c, 24), Gravity.CENTER));
@@ -214,7 +486,11 @@ final class QuickFixTab {
         card.addView(iconWrap, iLp);
 
         TextView title = new TextView(c);
-        title.setText(queueZero ? "정리할 알림이 없습니다" : "검색 결과가 없습니다");
+        if (rulesMode) {
+            title.setText(emptyAll ? "저장된 규칙이 없습니다" : "검색 결과가 없습니다");
+        } else {
+            title.setText(emptyAll ? "정리할 알림이 없습니다" : "검색 결과가 없습니다");
+        }
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         title.setTypeface(null, Typeface.BOLD);
         title.setTextColor(t.text);
@@ -222,9 +498,15 @@ final class QuickFixTab {
         card.addView(title);
 
         TextView sub = new TextView(c);
-        sub.setText(queueZero
-                ? "최근 48시간 내 미분류 알림이 없습니다."
-                : "다른 앱 이름·발신자·본문 키워드로 찾아보세요.");
+        if (rulesMode) {
+            sub.setText(emptyAll
+                    ? "미분류 탭에서 태그를 지정하거나 AI 규칙을 동기화하면 여기에 표시됩니다."
+                    : "다른 앱 이름·태그·키워드로 찾아보세요.");
+        } else {
+            sub.setText(emptyAll
+                    ? "최근 48시간 내 미분류 알림이 없습니다."
+                    : "다른 앱 이름·발신자·본문 키워드로 찾아보세요.");
+        }
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         sub.setTextColor(t.textMuted);
         sub.setGravity(Gravity.CENTER);
@@ -244,6 +526,187 @@ final class QuickFixTab {
         Drawable d = UiKit.resolveAppIcon(c, pkg);
         cache.put(pkg, d);
         return d;
+    }
+
+    private static void renderRuleCard(
+            final Context c,
+            final NaruTheme t,
+            final Host host,
+            final LinearLayout parent,
+            final LinearLayout undoBarSlot,
+            final Button unclSegBtn,
+            final Button rulesSegBtn,
+            final LinearLayout searchHolder,
+            final Map<String, Drawable> iconCache,
+            final OutboxStore.TagOverrideRow row,
+            final int gen) {
+        final int outerIndex = parent.getChildCount();
+        final LinearLayout card = UiKit.makeCard(c, parent);
+        final View outerTray = parent.getChildAt(outerIndex);
+        final boolean isLocal = OutboxStore.SOURCE_LOCAL.equals(row.source);
+        final boolean isIgnore = "ignore".equals(row.tag);
+
+        LinearLayout topRow = new LinearLayout(c);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView srcBadge = t.makeMonoBadge(
+                c,
+                isLocal ? "직접" : "AI",
+                isLocal ? t.accentSoft : t.well,
+                isLocal ? t.accent : t.textSecondary,
+                isLocal ? t.strokeStrong : t.stroke);
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sbLp.rightMargin = UiKit.dp(c, 6);
+        topRow.addView(srcBadge, sbLp);
+
+        LinearLayout tagChip = new LinearLayout(c);
+        tagChip.setOrientation(LinearLayout.HORIZONTAL);
+        tagChip.setGravity(Gravity.CENTER_VERTICAL);
+        tagChip.setBackground(isIgnore
+                ? NaruTheme.fill(c, t.dangerSolid, 999)
+                : NaruTheme.stroked(c, t.elevated, t.stroke, 999, 1));
+        tagChip.setPadding(UiKit.dp(c, 8), UiKit.dp(c, 3), UiKit.dp(c, 8), UiKit.dp(c, 3));
+        ImageView tagIv = new ImageView(c);
+        tagIv.setImageDrawable(NaruIcons.icon(
+                c, NaruIcons.forTag(row.tag), isIgnore ? t.onDangerSolid : t.accent));
+        tagIv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams tiLp = new LinearLayout.LayoutParams(UiKit.dp(c, 12), UiKit.dp(c, 12));
+        tiLp.rightMargin = UiKit.dp(c, 4);
+        tagChip.addView(tagIv, tiLp);
+        TextView tagTv = new TextView(c);
+        tagTv.setText(row.tag);
+        tagTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tagTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tagTv.setTextColor(isIgnore ? t.onDangerSolid : t.text);
+        tagChip.addView(tagTv);
+        LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tcLp.rightMargin = UiKit.dp(c, 6);
+        topRow.addView(tagChip, tcLp);
+
+        TextView scopeTv = t.makeMonoBadge(
+                c, scopeLabelForRuleKey(row.groupKey), t.well, t.textMuted, t.stroke);
+        topRow.addView(scopeTv);
+
+        View spacer = new View(c);
+        topRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView timeTv = new TextView(c);
+        timeTv.setTypeface(Typeface.MONOSPACE);
+        timeTv.setFontFeatureSettings("tnum");
+        timeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        timeTv.setTextColor(t.textMuted);
+        timeTv.setText(UiKit.formatShortTime(row.updatedMs));
+        topRow.addView(timeTv);
+        card.addView(topRow);
+
+        String pkg = extractPackage(row.groupKey);
+        if (!pkg.isEmpty()) {
+            TextView appTv = new TextView(c);
+            appTv.setText(UiKit.resolveAppLabel(c, pkg));
+            appTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            appTv.setTypeface(null, Typeface.BOLD);
+            appTv.setTextColor(t.text);
+            appTv.setSingleLine(true);
+            appTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            apLp.topMargin = UiKit.dp(c, 8);
+            card.addView(appTv, apLp);
+        }
+
+        LinearLayout keyWell = t.makeWell(c, 10, 8);
+        TextView keyTv = new TextView(c);
+        keyTv.setText(row.groupKey);
+        keyTv.setTypeface(Typeface.MONOSPACE);
+        keyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        keyTv.setTextColor(t.textSecondary);
+        keyWell.addView(keyTv);
+        LinearLayout.LayoutParams kwLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        kwLp.topMargin = UiKit.dp(c, 6);
+        card.addView(keyWell, kwLp);
+
+        LinearLayout actionRow = new LinearLayout(c);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        arLp.topMargin = UiKit.dp(c, 8);
+
+        if (isLocal) {
+            Button delBtn = UiKit.makeActionButton(
+                    c, isIgnore ? "무시 해제" : "규칙 삭제", false, true);
+            delBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    disableTree(outerTray);
+                    final Context appCtx = c.getApplicationContext();
+                    NaruMotion.animateCardDismiss(outerTray, new Runnable() {
+                        @Override
+                        public void run() {
+                            BG_EXEC.execute(new Runnable() {
+                                @Override
+                                public void run() {
+                                    OutboxStore db = OutboxStore.get(appCtx);
+                                    final boolean deleted = db.deleteTagOverride(row.groupKey);
+                                    final List<OutboxStore.UnclassifiedGroupRow> groups =
+                                            db.listUnclassifiedGroups();
+                                    final List<OutboxStore.TagOverrideRow> rules =
+                                            db.listTagOverrides();
+                                    MAIN_HANDLER.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (deleted) {
+                                                scheduleUndo(
+                                                        "'" + row.tag + "' 규칙 삭제됨",
+                                                        row.groupKey,
+                                                        false,
+                                                        null,
+                                                        row,
+                                                        c,
+                                                        t,
+                                                        host,
+                                                        undoBarSlot,
+                                                        parent,
+                                                        unclSegBtn,
+                                                        rulesSegBtn,
+                                                        searchHolder,
+                                                        iconCache,
+                                                        gen);
+                                            } else {
+                                                host.toast("삭제할 직접 규칙을 찾을 수 없습니다.");
+                                            }
+                                            if (RENDER_GEN.get() != gen) {
+                                                return;
+                                            }
+                                            cachedGroups = groups;
+                                            cachedRules = rules;
+                                            updateSegmentLabels(c, unclSegBtn, rulesSegBtn,
+                                                    groups.size(), rules.size());
+                                            updateSearchVisibility(searchHolder);
+                                            populateActiveSegment(c, t, host, parent, iconCache,
+                                                    undoBarSlot, unclSegBtn, rulesSegBtn, searchHolder, gen);
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            actionRow.addView(delBtn, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        } else {
+            TextView aiHint = new TextView(c);
+            aiHint.setText("Drive AI 규칙 (phone_overrides.json.naru 동기화)");
+            aiHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            aiHint.setTextColor(t.textMuted);
+            actionRow.addView(aiHint);
+        }
+        card.addView(actionRow, arLp);
     }
 
     private static void renderGroupCard(
@@ -372,16 +835,19 @@ final class QuickFixTab {
         sLp.topMargin = UiKit.dp(c, 10);
         card.addView(previewWell, sLp);
 
-        final boolean[] wildcardScope = new boolean[]{false};
-        addScopeSelector(c, t, card, wildcardScope);
-        addTagChipsGrid(c, t, host, outerTray, card, group, wildcardScope, committed);
+        final int[] scopeMode = new int[]{SCOPE_SENDER};
+        addScopeSelector(c, t, host, card, group, scopeMode);
+        addTagChipsGrid(c, t, host, outerTray, card, group, scopeMode, committed);
     }
 
     private static void addScopeSelector(
             final Context c,
             final NaruTheme t,
+            final Host host,
             LinearLayout card,
-            final boolean[] wildcardScope) {
+            final OutboxStore.UnclassifiedGroupRow group,
+            final int[] scopeMode) {
+        final boolean hasPkg = group.pkg != null && !EventRules.sanitizeKeyPart(group.pkg).isEmpty();
         LinearLayout tray = new LinearLayout(c);
         tray.setOrientation(LinearLayout.HORIZONTAL);
         tray.setBackground(NaruTheme.pill(c, t.well, t.stroke));
@@ -392,35 +858,71 @@ final class QuickFixTab {
         senderOnlyBtn.setText("이 발신자만");
         final Button channelAllBtn = new Button(c);
         channelAllBtn.setText("이 앱·채널 전체");
+        final Button appAllBtn = new Button(c);
+        appAllBtn.setText("이 앱 전체");
+
+        senderOnlyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        channelAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        appAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
 
         UiKit.styleScopeSegment(c, senderOnlyBtn, true);
         UiKit.styleScopeSegment(c, channelAllBtn, false);
+        UiKit.styleScopeSegment(c, appAllBtn, false);
+        if (!hasPkg) {
+            appAllBtn.setAlpha(0.45f);
+        }
+
+        final Runnable syncSegments = new Runnable() {
+            @Override
+            public void run() {
+                UiKit.styleScopeSegment(c, senderOnlyBtn, scopeMode[0] == SCOPE_SENDER);
+                UiKit.styleScopeSegment(c, channelAllBtn, scopeMode[0] == SCOPE_CHANNEL);
+                UiKit.styleScopeSegment(c, appAllBtn, scopeMode[0] == SCOPE_APP);
+                senderOnlyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                channelAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                appAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            }
+        };
 
         senderOnlyBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                wildcardScope[0] = false;
-                UiKit.styleScopeSegment(c, senderOnlyBtn, true);
-                UiKit.styleScopeSegment(c, channelAllBtn, false);
+                scopeMode[0] = SCOPE_SENDER;
+                syncSegments.run();
             }
         });
         channelAllBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                wildcardScope[0] = true;
-                UiKit.styleScopeSegment(c, senderOnlyBtn, false);
-                UiKit.styleScopeSegment(c, channelAllBtn, true);
+                scopeMode[0] = SCOPE_CHANNEL;
+                syncSegments.run();
+            }
+        });
+        appAllBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!hasPkg) {
+                    host.toast("앱 패키지 정보가 없어 '이 앱 전체'를 선택할 수 없습니다.");
+                    return;
+                }
+                scopeMode[0] = SCOPE_APP;
+                syncSegments.run();
             }
         });
         NaruMotion.attachPressFeedback(senderOnlyBtn);
         NaruMotion.attachPressFeedback(channelAllBtn);
+        NaruMotion.attachPressFeedback(appAllBtn);
 
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        leftLp.rightMargin = UiKit.dp(c, 8);
-        tray.addView(senderOnlyBtn, leftLp);
-        tray.addView(channelAllBtn, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        lp1.rightMargin = UiKit.dp(c, 4);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f);
+        lp2.rightMargin = UiKit.dp(c, 4);
+        tray.addView(senderOnlyBtn, lp1);
+        tray.addView(channelAllBtn, lp2);
+        tray.addView(appAllBtn, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.95f));
 
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -435,7 +937,7 @@ final class QuickFixTab {
             final View cardOuter,
             LinearLayout card,
             final OutboxStore.UnclassifiedGroupRow group,
-            final boolean[] wildcardScope,
+            final int[] scopeMode,
             final boolean[] committed) {
         List<String> chips = new ArrayList<String>(EventRules.DEFAULT_TAGS);
         int gap = UiKit.dp(c, 4);
@@ -451,7 +953,7 @@ final class QuickFixTab {
                 LinearLayout chip = makeTagChip(c, t, tag, "ignore".equals(tag), false, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        commitWithAnim(host, cardOuter, group, tag, wildcardScope[0], committed);
+                        requestTagApply(c, host, cardOuter, group, tag, scopeMode[0], committed);
                     }
                 });
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -473,7 +975,7 @@ final class QuickFixTab {
             LinearLayout ignoreChip = makeTagChip(c, t, "ignore", true, false, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    commitWithAnim(host, cardOuter, group, "ignore", wildcardScope[0], committed);
+                    requestTagApply(c, host, cardOuter, group, "ignore", scopeMode[0], committed);
                 }
             });
             LinearLayout.LayoutParams igLp = new LinearLayout.LayoutParams(
@@ -485,7 +987,7 @@ final class QuickFixTab {
         LinearLayout customChip = makeTagChip(c, t, "+ 커스텀 태그", false, true, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                showCustomTagDialog(c, t, host, cardOuter, group, wildcardScope[0], committed);
+                showCustomTagDialog(c, t, host, cardOuter, group, scopeMode[0], committed);
             }
         });
         LinearLayout.LayoutParams cuLp = new LinearLayout.LayoutParams(
@@ -554,6 +1056,9 @@ final class QuickFixTab {
     }
 
     private static void disableTree(View view) {
+        if (view == null) {
+            return;
+        }
         view.setEnabled(false);
         view.setClickable(false);
         if (view instanceof ViewGroup) {
@@ -564,12 +1069,58 @@ final class QuickFixTab {
         }
     }
 
-    private static void commitWithAnim(
+    private static void requestTagApply(
+            final Context c,
             final Host host,
-            View cardOuter,
+            final View cardOuter,
             final OutboxStore.UnclassifiedGroupRow group,
             final String tag,
-            final boolean wc,
+            final int scopeMode,
+            final boolean[] committed) {
+        if (committed[0]) {
+            return;
+        }
+        if (scopeMode == SCOPE_APP && EventRules.sanitizeKeyPart(group.pkg).isEmpty()) {
+            host.toast("앱 패키지 정보가 없어 '이 앱 전체'를 적용할 수 없습니다.");
+            return;
+        }
+        if ("ignore".equals(tag)) {
+            if (EventRules.isProtectedIgnorePackage(group.pkg)) {
+                NaruTheme.newAlertDialog(c)
+                        .setTitle("무시 보호 앱")
+                        .setMessage("문자·전화 등 필수 통신 앱은 실수로 무시되지 않도록 보호됩니다.")
+                        .setPositiveButton("확인", null)
+                        .show();
+                return;
+            }
+            if (scopeMode != SCOPE_SENDER) {
+                String scopeDesc = scopeMode == SCOPE_APP
+                        ? "이 앱 전체 (" + EventRules.pkgWildcardKey(group.pkg) + ")"
+                        : "이 앱·채널 전체 (" + EventRules.channelWildcardKey(group.pkg, group.channelId) + ")";
+                NaruTheme.newAlertDialog(c)
+                        .setTitle("광범위 무시 확인")
+                        .setMessage(scopeDesc + " 알림을 앞으로 무시합니다. 계속할까요?")
+                        .setPositiveButton("무시 적용", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                commitWithAnim(c, host, cardOuter, group, tag, scopeMode, committed);
+                            }
+                        })
+                        .setNegativeButton("취소", null)
+                        .show();
+                return;
+            }
+        }
+        commitWithAnim(c, host, cardOuter, group, tag, scopeMode, committed);
+    }
+
+    private static void commitWithAnim(
+            final Context c,
+            final Host host,
+            final View cardOuter,
+            final OutboxStore.UnclassifiedGroupRow group,
+            final String tag,
+            final int scopeMode,
             final boolean[] committed) {
         if (committed[0]) {
             return;
@@ -578,20 +1129,234 @@ final class QuickFixTab {
         if (cardOuter != null) {
             disableTree(cardOuter);
         }
-        final String key = resolveScopeKey(group, wc);
-        NaruMotion.animateCardDismiss(cardOuter, new Runnable() {
+        final boolean isWildcard = scopeMode != SCOPE_SENDER;
+        final String key = resolveScopeKey(group, scopeMode);
+        final String normKey = OutboxStore.normalizeStoredGroupKey(key);
+        final Context appCtx = c.getApplicationContext();
+
+        BG_EXEC.execute(new Runnable() {
             @Override
             public void run() {
-                host.applyTagChoice(group, key, tag, wc);
+                OutboxStore.TagOverrideRow prev = findExistingOverride(OutboxStore.get(appCtx), normKey);
+                final OutboxStore.TagOverrideRow prevSnapshot = prev;
+                MAIN_HANDLER.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        String msg = "'" + tag + "' 태그 적용됨 (" + scopeSummary(scopeMode) + ")";
+                        scheduleUndo(
+                                msg,
+                                normKey,
+                                true,
+                                group,
+                                prevSnapshot,
+                                null,
+                                null,
+                                host,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                -1);
+                        NaruMotion.animateCardDismiss(cardOuter, new Runnable() {
+                            @Override
+                            public void run() {
+                                host.applyTagChoice(group, key, tag, isWildcard);
+                            }
+                        });
+                    }
+                });
             }
         });
     }
 
-    private static String resolveScopeKey(OutboxStore.UnclassifiedGroupRow group, boolean wildcard) {
-        if (wildcard) {
+    private static OutboxStore.TagOverrideRow findExistingOverride(OutboxStore db, String normKey) {
+        List<OutboxStore.TagOverrideRow> rows = db.listTagOverrides();
+        OutboxStore.TagOverrideRow remoteMatch = null;
+        for (int i = 0; i < rows.size(); i++) {
+            OutboxStore.TagOverrideRow r = rows.get(i);
+            if (!normKey.equals(r.groupKey)) {
+                continue;
+            }
+            if (OutboxStore.SOURCE_LOCAL.equals(r.source)) {
+                return r;
+            }
+            remoteMatch = r;
+        }
+        return remoteMatch;
+    }
+
+    private static String scopeSummary(int scopeMode) {
+        if (scopeMode == SCOPE_APP) {
+            return "앱 전체";
+        }
+        if (scopeMode == SCOPE_CHANNEL) {
+            return "채널 전체";
+        }
+        return "발신자";
+    }
+
+    private static String resolveScopeKey(OutboxStore.UnclassifiedGroupRow group, int scopeMode) {
+        if (scopeMode == SCOPE_APP) {
+            return EventRules.pkgWildcardKey(group.pkg);
+        }
+        if (scopeMode == SCOPE_CHANNEL) {
             return EventRules.channelWildcardKey(group.pkg, group.channelId);
         }
         return group.groupKey;
+    }
+
+    private static void scheduleUndo(
+            String message,
+            String appliedKey,
+            boolean restoreGroupRow,
+            OutboxStore.UnclassifiedGroupRow groupSnapshot,
+            OutboxStore.TagOverrideRow prevOverride,
+            final Context c,
+            final NaruTheme t,
+            final Host host,
+            final LinearLayout undoBarSlot,
+            final LinearLayout listHost,
+            final Button unclSegBtn,
+            final Button rulesSegBtn,
+            final LinearLayout searchHolder,
+            final Map<String, Drawable> iconCache,
+            final int gen) {
+        final int uGen = UNDO_GEN.incrementAndGet();
+        if (pendingUndoHideTask != null) {
+            MAIN_HANDLER.removeCallbacks(pendingUndoHideTask);
+            pendingUndoHideTask = null;
+        }
+        pendingUndo = new PendingUndo(
+                uGen,
+                System.currentTimeMillis() + UNDO_TIMEOUT_MS,
+                message,
+                appliedKey,
+                restoreGroupRow,
+                groupSnapshot,
+                prevOverride);
+        pendingUndoHideTask = new Runnable() {
+            @Override
+            public void run() {
+                if (pendingUndo != null && pendingUndo.gen == uGen) {
+                    pendingUndo = null;
+                    if (undoBarSlot != null) {
+                        undoBarSlot.removeAllViews();
+                        undoBarSlot.setVisibility(View.GONE);
+                    }
+                }
+            }
+        };
+        MAIN_HANDLER.postDelayed(pendingUndoHideTask, UNDO_TIMEOUT_MS);
+        if (undoBarSlot != null && c != null && t != null) {
+            renderUndoBar(c, t, host, undoBarSlot, listHost, iconCache,
+                    unclSegBtn, rulesSegBtn, searchHolder, gen);
+        }
+    }
+
+    private static void renderUndoBar(
+            final Context c,
+            final NaruTheme t,
+            final Host host,
+            final LinearLayout undoBarSlot,
+            final LinearLayout listHost,
+            final Map<String, Drawable> iconCache,
+            final Button unclSegBtn,
+            final Button rulesSegBtn,
+            final LinearLayout searchHolder,
+            final int gen) {
+        undoBarSlot.removeAllViews();
+        final PendingUndo state = pendingUndo;
+        if (state == null || System.currentTimeMillis() >= state.expiresAtMs) {
+            pendingUndo = null;
+            undoBarSlot.setVisibility(View.GONE);
+            return;
+        }
+        undoBarSlot.setVisibility(View.VISIBLE);
+
+        LinearLayout bar = new LinearLayout(c);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackground(NaruTheme.stroked(c, t.elevated, t.strokeStrong, 12, 1));
+        bar.setPadding(UiKit.dp(c, 12), UiKit.dp(c, 4), UiKit.dp(c, 6), UiKit.dp(c, 4));
+        bar.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+
+        TextView msgTv = new TextView(c);
+        msgTv.setText(state.message);
+        msgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        msgTv.setTextColor(t.text);
+        msgTv.setSingleLine(true);
+        msgTv.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(msgTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button undoBtn = UiKit.makeCompactPillButton(c, "실행 취소", false);
+        undoBtn.setTextColor(t.accent);
+        undoBtn.setBackground(NaruTheme.pill(c, t.accentSoft, t.strokeStrong));
+        undoBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (pendingUndo == null || pendingUndo.gen != state.gen) {
+                    return;
+                }
+                pendingUndo = null;
+                if (pendingUndoHideTask != null) {
+                    MAIN_HANDLER.removeCallbacks(pendingUndoHideTask);
+                    pendingUndoHideTask = null;
+                }
+                undoBarSlot.removeAllViews();
+                undoBarSlot.setVisibility(View.GONE);
+
+                final Context appCtx = c.getApplicationContext();
+                BG_EXEC.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        OutboxStore db = OutboxStore.get(appCtx);
+                        if (state.prevOverride != null) {
+                            db.restoreTagOverride(
+                                    state.prevOverride.groupKey,
+                                    state.prevOverride.tag,
+                                    state.prevOverride.source,
+                                    state.prevOverride.updatedMs);
+                        } else {
+                            db.deleteTagOverride(state.appliedKey);
+                        }
+                        if (state.restoreGroupRow && state.groupSnapshot != null) {
+                            OutboxStore.UnclassifiedGroupRow g = state.groupSnapshot;
+                            db.upsertUnclassifiedGroup(
+                                    g.groupKey,
+                                    g.pkg,
+                                    g.app,
+                                    g.channelId,
+                                    g.sender,
+                                    g.sampleTitle,
+                                    g.sampleBody,
+                                    g.lastSeenMs);
+                        }
+                        MAIN_HANDLER.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                host.toast("실행 취소되었습니다.");
+                                if (unclSegBtn != null && rulesSegBtn != null && searchHolder != null) {
+                                    reloadAsync(c, t, host, listHost, iconCache, undoBarSlot,
+                                            unclSegBtn, rulesSegBtn, searchHolder, gen);
+                                } else if (listHost != null) {
+                                    populateActiveSegment(c, t, host, listHost, iconCache, undoBarSlot,
+                                            unclSegBtn, rulesSegBtn, searchHolder, gen);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bLp.leftMargin = UiKit.dp(c, 8);
+        bar.addView(undoBtn, bLp);
+
+        undoBarSlot.addView(bar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     }
 
     private static void showCustomTagDialog(
@@ -600,7 +1365,7 @@ final class QuickFixTab {
             final Host host,
             final View cardOuter,
             final OutboxStore.UnclassifiedGroupRow group,
-            final boolean wildcard,
+            final int scopeMode,
             final boolean[] committed) {
         final EditText input = new EditText(NaruTheme.themedContext(c));
         input.setSingleLine(true);
@@ -610,7 +1375,7 @@ final class QuickFixTab {
         input.setContentDescription("커스텀 태그 이름 입력");
         int pad = UiKit.dp(c, 16);
         input.setPadding(pad, UiKit.dp(c, 12), pad, UiKit.dp(c, 12));
-        NaruTheme.newAlertDialog(c)
+        AlertDialog dialog = NaruTheme.newAlertDialog(c)
                 .setTitle("커스텀 태그 입력")
                 .setView(input)
                 .setPositiveButton("적용", new DialogInterface.OnClickListener() {
@@ -621,10 +1386,11 @@ final class QuickFixTab {
                             host.toast("태그를 입력하세요.");
                             return;
                         }
-                        commitWithAnim(host, cardOuter, group, tag, wildcard, committed);
+                        requestTagApply(c, host, cardOuter, group, tag, scopeMode, committed);
                     }
                 })
                 .setNegativeButton("취소", null)
-                .show();
+                .create();
+        dialog.show();
     }
 }

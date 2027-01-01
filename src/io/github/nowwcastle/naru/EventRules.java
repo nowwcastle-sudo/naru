@@ -43,6 +43,16 @@ public final class EventRules {
     public static final long YEAR_2000_MS = 946_684_800_000L;
     public static final long YEAR_2100_MS = 4_102_444_800_000L;
 
+    public static final Set<String> PROTECTED_IGNORE_PACKAGES = Collections.unmodifiableSet(
+            new LinkedHashSet<String>(Arrays.asList(
+                    "com.samsung.android.messaging",
+                    "com.google.android.apps.messaging",
+                    "com.android.mms",
+                    "com.android.phone",
+                    "com.android.server.telecom"
+            ))
+    );
+
     public static final Set<String> DEFAULT_EXCLUDED_PACKAGES = Collections.unmodifiableSet(
             new LinkedHashSet<String>(Arrays.asList(
                     "io.github.nowwcastle.naru",
@@ -203,12 +213,31 @@ public final class EventRules {
         return fallback;
     }
 
+    public static String sanitizeKeyPart(String s) {
+        return s == null ? "" : s.replace('|', '_').trim();
+    }
+
     public static String groupKey(String pkg, String channelId, String sender) {
         return safe(pkg) + "|" + safe(channelId) + "|" + safe(sender);
     }
 
+    public static String normalizedGroupKey(String pkg, String channelId, String sender) {
+        return sanitizeKeyPart(pkg) + "|" + sanitizeKeyPart(channelId) + "|" + sanitizeKeyPart(sender);
+    }
+
     public static String channelWildcardKey(String pkg, String channelId) {
         return safe(pkg) + "|" + safe(channelId) + "|*";
+    }
+
+    public static String pkgWildcardKey(String pkg) {
+        return sanitizeKeyPart(pkg) + "|*|*";
+    }
+
+    public static boolean isProtectedIgnorePackage(String pkg) {
+        if (pkg == null) {
+            return false;
+        }
+        return PROTECTED_IGNORE_PACKAGES.contains(pkg.trim().toLowerCase(Locale.US));
     }
 
     public static String resolveTag(
@@ -247,13 +276,36 @@ public final class EventRules {
             String body,
             Map<String, String> overrides) {
         if (overrides != null) {
-            String exact = lookupOverride(overrides, groupKey(pkg, channelId, sender));
+            String rawExact = groupKey(pkg, channelId, sender);
+            String exact = lookupOverride(overrides, rawExact);
             if (exact != null) {
                 return exact;
             }
-            String wildcard = lookupOverride(overrides, channelWildcardKey(pkg, channelId));
+            String normExact = normalizedGroupKey(pkg, channelId, sender);
+            if (!normExact.equals(rawExact)) {
+                exact = lookupOverride(overrides, normExact);
+                if (exact != null) {
+                    return exact;
+                }
+            }
+            String rawChanWildcard = channelWildcardKey(pkg, channelId);
+            String wildcard = lookupOverride(overrides, rawChanWildcard);
             if (wildcard != null) {
                 return wildcard;
+            }
+            String normChanWildcard = sanitizeKeyPart(pkg) + "|" + sanitizeKeyPart(channelId) + "|*";
+            if (!normChanWildcard.equals(rawChanWildcard)) {
+                wildcard = lookupOverride(overrides, normChanWildcard);
+                if (wildcard != null) {
+                    return wildcard;
+                }
+            }
+            String normPkg = sanitizeKeyPart(pkg);
+            if (!normPkg.isEmpty()) {
+                String pkgWildcard = lookupOverride(overrides, pkgWildcardKey(normPkg));
+                if (pkgWildcard != null) {
+                    return pkgWildcard;
+                }
             }
         }
 
@@ -490,19 +542,5 @@ public final class EventRules {
             long tsMs,
             String tag) {
         return "tag_feedback|" + safe(pkg) + "|" + safe(channelId) + "|" + safe(sender) + "|" + tsMs + "|" + safe(tag);
-    }
-
-    public static String canonicalIdentity(Object... parts) {
-        if (parts == null || parts.length == 0) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < parts.length; i++) {
-            if (i > 0) {
-                sb.append('|');
-            }
-            sb.append(parts[i] == null ? "" : parts[i].toString());
-        }
-        return sb.toString();
     }
 }

@@ -9,22 +9,44 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
-/**
- * Low-importance ForegroundService (specialUse on API 34+, untyped on API 29-33)
- * keeping Naru delivery alive and reporting active sinks & pending counts.
- */
 public final class BridgeService extends Service {
 
     private static final String CHANNEL_ID = "naru_bridge_status";
     private static final int NOTICE_ID = 2001;
+    private static final long REFRESH_MIN_INTERVAL_MS = 3_000L;
+
+    private static final Object REFRESH_LOCK = new Object();
+    private static final Handler REFRESH_HANDLER = new Handler(Looper.getMainLooper());
     private static final ExecutorService REFRESH_EXEC = Executors.newSingleThreadExecutor();
     private static volatile boolean running;
+    private static long lastRefreshElapsedMs;
+    private static boolean trailingScheduled;
+    private static Context pendingAppCtx;
+
+    private static final Runnable TRAILING_RUNNABLE = new Runnable() {
+        @Override
+        public void run() {
+            Context app;
+            synchronized (REFRESH_LOCK) {
+                trailingScheduled = false;
+                app = pendingAppCtx;
+                pendingAppCtx = null;
+                if (app == null || !running) {
+                    return;
+                }
+                lastRefreshElapsedMs = SystemClock.elapsedRealtime();
+            }
+            submitRefresh(app);
+        }
+    };
 
     public static void start(Context c) {
         if (c == null) {
@@ -34,9 +56,7 @@ public final class BridgeService extends Service {
         try {
             app.startForegroundService(new Intent(app, BridgeService.class));
         } catch (IllegalStateException ignored) {
-            // Battery/background start restriction; NotiService/MainActivity will retry.
         } catch (SecurityException ignored) {
-            // Missing FGS permission fallback.
         }
     }
 
@@ -45,24 +65,42 @@ public final class BridgeService extends Service {
             return;
         }
         final Context app = c.getApplicationContext();
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            try {
-                REFRESH_EXEC.execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            postStatusNotification(app);
-                        } catch (Exception ignored) {
-                            // Best-effort status notification refresh.
-                        }
-                    }
-                });
-            } catch (RejectedExecutionException ignored) {
-                // Best-effort status notification refresh.
+        boolean runNow = false;
+        synchronized (REFRESH_LOCK) {
+            long now = SystemClock.elapsedRealtime();
+            long elapsed = now - lastRefreshElapsedMs;
+            if (lastRefreshElapsedMs == 0L || elapsed >= REFRESH_MIN_INTERVAL_MS) {
+                lastRefreshElapsedMs = now;
+                trailingScheduled = false;
+                pendingAppCtx = null;
+                REFRESH_HANDLER.removeCallbacks(TRAILING_RUNNABLE);
+                runNow = true;
+            } else if (!trailingScheduled) {
+                trailingScheduled = true;
+                pendingAppCtx = app;
+                REFRESH_HANDLER.postDelayed(TRAILING_RUNNABLE, REFRESH_MIN_INTERVAL_MS - elapsed);
+            } else {
+                pendingAppCtx = app;
             }
-            return;
         }
-        postStatusNotification(app);
+        if (runNow) {
+            submitRefresh(app);
+        }
+    }
+
+    private static void submitRefresh(final Context app) {
+        try {
+            REFRESH_EXEC.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        postStatusNotification(app);
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     private static void postStatusNotification(Context app) {
@@ -116,6 +154,11 @@ public final class BridgeService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        synchronized (REFRESH_LOCK) {
+            trailingScheduled = false;
+            pendingAppCtx = null;
+            REFRESH_HANDLER.removeCallbacks(TRAILING_RUNNABLE);
+        }
         super.onDestroy();
     }
 

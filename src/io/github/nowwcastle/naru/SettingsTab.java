@@ -1,6 +1,11 @@
 package io.github.nowwcastle.naru;
 
 import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -9,6 +14,9 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -29,12 +37,23 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
-/**
- * Tab 1 renderer: Relay Telemetry Hero Console, 3-step setup rail (permissions, Drive PKCE,
- * NARU_KEY vault), and modular collapsible instrument drawers (SAF, Security, Webhook).
- */
 final class SettingsTab {
+
+    private static final long STALE_DRIVE_MS = 16L * 3600_000L;
+
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final ExecutorService BG_EXEC = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread th = new Thread(r, "naru-settings-bg");
+            th.setDaemon(true);
+            return th;
+        }
+    });
 
     interface Host {
         void refreshTab();
@@ -100,7 +119,8 @@ final class SettingsTab {
 
     static void render(Context c, Host host, LinearLayout parent) {
         NaruTheme t = NaruTheme.of(c);
-        addTelemetryHeroCard(c, t, host, parent);
+        LinearLayout healthBannerSlot = buildSyncHealthBannerSlot(c, t, host, parent);
+        addTelemetryHeroCard(c, t, host, parent, healthBannerSlot);
         addProgressStrip(c, t, host, parent);
         addOnboardingStep1Card(c, t, host, parent);
         addOnboardingStep2Card(c, t, host, parent);
@@ -108,6 +128,7 @@ final class SettingsTab {
         addSafSection(c, t, host, parent);
         addSecuritySection(c, t, host, parent);
         addWebhookSection(c, t, host, parent);
+        addDiagnosticsAndBackupCard(c, t, host, parent);
     }
 
     @SuppressWarnings("deprecation")
@@ -135,13 +156,121 @@ final class SettingsTab {
         }
     }
 
+    private static boolean isAlive(Context c) {
+        if (c instanceof Activity) {
+            Activity a = (Activity) c;
+            return !a.isFinishing() && !a.isDestroyed();
+        }
+        return c != null;
+    }
+
+    private static LinearLayout buildSyncHealthBannerSlot(
+            Context c, NaruTheme t, Host host, LinearLayout parent) {
+        LinearLayout slot = new LinearLayout(c);
+        slot.setOrientation(LinearLayout.HORIZONTAL);
+        slot.setGravity(Gravity.CENTER_VERTICAL);
+        slot.setVisibility(View.GONE);
+        slot.setBackground(NaruTheme.stroked(c, t.warnSoft, t.warnStroke, 12, 1));
+        slot.setPadding(UiKit.dp(c, 12), UiKit.dp(c, 6), UiKit.dp(c, 6), UiKit.dp(c, 6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = UiKit.dp(c, 10);
+        parent.addView(slot, lp);
+        return slot;
+    }
+
+    private static void populateSyncHealthBanner(
+            final Context c,
+            NaruTheme t,
+            final Host host,
+            LinearLayout slot,
+            int drivePending,
+            int failedAudio) {
+        slot.removeAllViews();
+        int streak = Config.driveErrorStreak(c);
+        String errCode = Config.lastDriveErrorCode(c);
+        String ovrStatus = Config.overridesStatus(c);
+        long lastOkMs = Config.lastDriveOkMs(c);
+        boolean stale = drivePending > 0
+                && lastOkMs > 0L
+                && (System.currentTimeMillis() - lastOkMs) > STALE_DRIVE_MS;
+        boolean keyMismatch = Config.OVR_KEY_MISMATCH.equals(ovrStatus);
+
+        if (streak <= 0 && failedAudio <= 0 && !keyMismatch && !stale) {
+            slot.setVisibility(View.GONE);
+            return;
+        }
+
+        String msg;
+        String actionLabel = "지금 동기화";
+        int actionKind = 0; // 0=sync, 1=reauth, 2=key
+        if (keyMismatch) {
+            msg = "AI 규칙 복호화 키 불일치 (KEY_MISMATCH)";
+            actionLabel = "키 확인";
+            actionKind = 2;
+        } else if (streak > 0 && (Config.ERR_AUTH_401.equals(errCode) || Config.ERR_SCOPE_403_404.equals(errCode))) {
+            msg = "Drive 인증 오류 (" + errCode + ") · 재연결 필요";
+            actionLabel = "재인증";
+            actionKind = 1;
+        } else if (streak > 0) {
+            msg = "Drive 동기화 오류 " + streak + "회 (" + errCode + ")";
+        } else if (failedAudio > 0) {
+            msg = "녹음 업로드 실패 " + failedAudio + "건";
+        } else {
+            msg = "Drive 대기 " + drivePending + "건 · 16시간 이상 미전송";
+        }
+
+        slot.setVisibility(View.VISIBLE);
+
+        ImageView iv = new ImageView(c);
+        iv.setImageDrawable(NaruIcons.icon(c, NaruIcons.WARN, t.warn));
+        iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(UiKit.dp(c, 16), UiKit.dp(c, 16));
+        iLp.rightMargin = UiKit.dp(c, 8);
+        slot.addView(iv, iLp);
+
+        TextView tv = new TextView(c);
+        tv.setText(msg);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tv.setTextColor(t.warn);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        slot.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        final int chosenAction = actionKind;
+        Button btn = UiKit.makeCompactPillButton(c, actionLabel, false);
+        btn.setTextColor(t.warn);
+        btn.setBackground(NaruTheme.pill(c, t.elevated, t.warnStroke));
+        btn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (chosenAction == 1) {
+                    host.startDrivePkceFlow();
+                } else if (chosenAction == 2) {
+                    showImportKeyDialog(c, host);
+                } else {
+                    SinkDispatcher.syncNow(c);
+                    host.toast("동기화를 시작했습니다.");
+                    host.refreshTab();
+                }
+            }
+        });
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bLp.leftMargin = UiKit.dp(c, 6);
+        slot.addView(btn, bLp);
+    }
+
     private static void addTelemetryHeroCard(
-            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+            final Context c,
+            final NaruTheme t,
+            final Host host,
+            LinearLayout parent,
+            final LinearLayout healthBannerSlot) {
         LinearLayout card = UiKit.makeCard(c, parent);
         boolean active = Config.enabled(c);
         boolean encOn = Config.encryptText(c);
 
-        // Live beacon header row + E2EE/PLAIN badge
         LinearLayout head = new LinearLayout(c);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -168,11 +297,16 @@ final class SettingsTab {
                 encOn ? t.stroke : t.warnStroke));
         card.addView(head);
 
-        // 3-tile Bento Telemetry Strip (tabular numbers)
-        OutboxStore db = OutboxStore.get(c);
-        int drivePending = db.pendingEventsCount(OutboxStore.SINK_GDRIVE);
-        int audioPending = db.pendingAudioCount();
-        int unclCount = db.unclassifiedCount();
+        TextView variantHint = new TextView(c);
+        variantHint.setText(Config.isFullVariant(c)
+                ? "full 버전 (앱 알림 + SMS 수신 지원)"
+                : "알림 전용 버전 (문자 원문은 full 버전)");
+        variantHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        variantHint.setTextColor(t.textMuted);
+        LinearLayout.LayoutParams vhLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        vhLp.topMargin = UiKit.dp(c, 4);
+        card.addView(variantHint, vhLp);
 
         LinearLayout bento = new LinearLayout(c);
         bento.setOrientation(LinearLayout.HORIZONTAL);
@@ -181,12 +315,40 @@ final class SettingsTab {
         bLp.topMargin = UiKit.dp(c, 12);
         bLp.bottomMargin = UiKit.dp(c, 12);
 
-        addTelemetryTile(c, t, bento, "Drive 대기", drivePending, false, 6);
-        addTelemetryTile(c, t, bento, "녹음 대기", audioPending, false, 6);
-        addTelemetryTile(c, t, bento, "미분류", unclCount, unclCount > 0, 0);
+        final TextView driveNum = addTelemetryTile(c, t, bento, "Drive 대기", 0, false, 6);
+        final TextView audioNum = addTelemetryTile(c, t, bento, "녹음 대기", 0, false, 6);
+        final TextView unclNum = addTelemetryTile(c, t, bento, "미분류", 0, false, 0);
         card.addView(bento, bLp);
 
-        // Tactile pill action row (48dp height, Button-in-Button trailing icon)
+        final Context appCtx = c.getApplicationContext();
+        BG_EXEC.execute(new Runnable() {
+            @Override
+            public void run() {
+                OutboxStore db = OutboxStore.get(appCtx);
+                final int drivePending = db.pendingEventsCount(OutboxStore.SINK_GDRIVE);
+                final int audioPending = db.pendingAudioCount();
+                final int failedAudio = db.failedAudioCount();
+                final int unclCount = db.unclassifiedCount();
+                MAIN_HANDLER.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isAlive(c)) {
+                            return;
+                        }
+                        driveNum.setText(String.valueOf(drivePending));
+                        audioNum.setText(String.valueOf(audioPending));
+                        unclNum.setText(String.valueOf(unclCount));
+                        unclNum.setTextColor(unclCount > 0 ? t.accent : t.text);
+                        if (unclNum.getParent() instanceof View) {
+                            ((View) unclNum.getParent()).setBackground(NaruTheme.stroked(
+                                    c, t.well, unclCount > 0 ? t.strokeStrong : t.stroke, 12, 1));
+                        }
+                        populateSyncHealthBanner(c, t, host, healthBannerSlot, drivePending, failedAudio);
+                    }
+                });
+            }
+        });
+
         LinearLayout actions = new LinearLayout(c);
         actions.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -224,7 +386,7 @@ final class SettingsTab {
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        SinkDispatcher.kickAll(c);
+                        SinkDispatcher.syncNow(c);
                         host.toast("동기화를 시작했습니다.");
                         host.refreshTab();
                     }
@@ -232,9 +394,62 @@ final class SettingsTab {
         actions.addView(syncBtn, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(actions);
+
+        Button testEventBtn = UiKit.makeActionButton(c, "테스트 알림 보내기", false);
+        LinearLayout.LayoutParams teLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        teLp.topMargin = UiKit.dp(c, 8);
+        testEventBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                enqueueTestEvent(c, host);
+            }
+        });
+        card.addView(testEventBtn, teLp);
     }
 
-    private static void addTelemetryTile(
+    private static void enqueueTestEvent(final Context c, final Host host) {
+        final Context appCtx = c.getApplicationContext();
+        BG_EXEC.execute(new Runnable() {
+            @Override
+            public void run() {
+                long now = System.currentTimeMillis();
+                String pkg = appCtx.getPackageName();
+                String idKey = EventRules.canonicalIdentityNoti(
+                        pkg, "naru_test", "Naru", now, "test-" + now);
+                final boolean added = OutboxStore.get(appCtx).enqueueBuiltEvent(
+                        appCtx,
+                        now,
+                        "noti",
+                        pkg,
+                        "Naru",
+                        "naru_test",
+                        "status",
+                        "naru_test",
+                        "Naru",
+                        "테스트 알림",
+                        "Naru 로컬 테스트 이벤트 (" + UiKit.formatDateTime(now) + ")",
+                        "system",
+                        idKey,
+                        null);
+                SinkDispatcher.syncNow(appCtx);
+                MAIN_HANDLER.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isAlive(c)) {
+                            return;
+                        }
+                        host.toast(added
+                                ? "테스트 알림을 큐에 추가하고 동기화를 시작했습니다."
+                                : "테스트 알림 추가에 실패했습니다.");
+                        host.refreshTab();
+                    }
+                });
+            }
+        });
+    }
+
+    private static TextView addTelemetryTile(
             Context c,
             NaruTheme t,
             LinearLayout row,
@@ -271,6 +486,7 @@ final class SettingsTab {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lp.rightMargin = UiKit.dp(c, rightMarginDp);
         row.addView(tile, lp);
+        return num;
     }
 
     private static void addProgressStrip(
@@ -355,6 +571,18 @@ final class SettingsTab {
                     }
                 });
 
+        Button oneUiBatBtn = UiKit.makeActionButton(c, "OneUI 배터리 설정 열기", false);
+        LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        obLp.bottomMargin = UiKit.dp(c, 8);
+        oneUiBatBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openOneUiBatterySettings(c, host);
+            }
+        });
+        card.addView(oneUiBatBtn, obLp);
+
         if (Build.VERSION.SDK_INT >= 33) {
             boolean postNotiOk = c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                     == PackageManager.PERMISSION_GRANTED;
@@ -404,6 +632,22 @@ final class SettingsTab {
                 });
     }
 
+    private static void openOneUiBatterySettings(Context c, Host host) {
+        Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        details.setData(Uri.parse("package:" + c.getPackageName()));
+        try {
+            c.startActivity(details);
+            return;
+        } catch (ActivityNotFoundException ignored) {
+            // Fall through to general battery optimization settings.
+        }
+        try {
+            c.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            host.toast("배터리 설정 화면을 열 수 없습니다.");
+        }
+    }
+
     private static void addOnboardingStep2Card(
             final Context c, NaruTheme t, final Host host, LinearLayout parent) {
         LinearLayout card = UiKit.makeCard(c, parent);
@@ -427,7 +671,6 @@ final class SettingsTab {
             card.addView(builtInTv, biLp);
         }
 
-        // Recessed Drive target well
         LinearLayout targetWell = t.makeWell(c, 12, 10);
         LinearLayout pathRow = new LinearLayout(c);
         pathRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -771,10 +1014,9 @@ final class SettingsTab {
                     }
                 });
 
-        String treeUri = Config.safTreeUri(c);
-        String label = Config.safTreeLabel(c);
-        long sinceMs = Config.audioSinceMs(c);
-        int pendingAudio = OutboxStore.get(c).pendingAudioCount();
+        final String treeUri = Config.safTreeUri(c);
+        final String label = Config.safTreeLabel(c);
+        final long sinceMs = Config.audioSinceMs(c);
 
         if (!treeUri.isEmpty() && !SafAudioCollector.hasPersistedSafPermission(c, treeUri)) {
             UiKit.addWarningBanner(c, body,
@@ -782,7 +1024,7 @@ final class SettingsTab {
         }
 
         LinearLayout infoWell = t.makeWell(c, 12, 10);
-        TextView info = new TextView(c);
+        final TextView info = new TextView(c);
         info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         info.setTextColor(t.textSecondary);
         info.setFontFeatureSettings("tnum");
@@ -791,7 +1033,25 @@ final class SettingsTab {
         } else {
             info.setText("폴더: " + (label.isEmpty() ? treeUri : label)
                     + "\n기준 시각: " + UiKit.formatDateTime(sinceMs) + " 이후 파일"
-                    + "\n업로드 대기: " + pendingAudio + "건");
+                    + "\n업로드 대기: -");
+            final Context appCtx = c.getApplicationContext();
+            BG_EXEC.execute(new Runnable() {
+                @Override
+                public void run() {
+                    final int pendingAudio = OutboxStore.get(appCtx).pendingAudioCount();
+                    MAIN_HANDLER.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isAlive(c)) {
+                                return;
+                            }
+                            info.setText("폴더: " + (label.isEmpty() ? treeUri : label)
+                                    + "\n기준 시각: " + UiKit.formatDateTime(sinceMs) + " 이후 파일"
+                                    + "\n업로드 대기: " + pendingAudio + "건");
+                        }
+                    });
+                }
+            });
         }
         infoWell.addView(info);
         body.addView(infoWell);
@@ -908,16 +1168,33 @@ final class SettingsTab {
         UiKit.addSwitchRow(c, body, "웹훅 사용 (기본 OFF)", whOn, true,
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override
-                    public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                        boolean wasEnabled = Config.webhookEnabled(c);
-                        if (isChecked && !wasEnabled) {
-                            OutboxStore.get(c).initWebhookCursorToHead();
+                    public void onCheckedChanged(final CompoundButton buttonView, boolean isChecked) {
+                        final Context appCtx = c.getApplicationContext();
+                        if (isChecked && !Config.webhookEnabled(appCtx)) {
+                            buttonView.setEnabled(false);
+                            BG_EXEC.execute(new Runnable() {
+                                @Override
+                                public void run() {
+                                    OutboxStore.get(appCtx).initWebhookCursorToHead();
+                                    Config.setWebhookEnabled(appCtx, true);
+                                    SinkDispatcher.kickAll(appCtx);
+                                    BridgeService.refresh(appCtx);
+                                    MAIN_HANDLER.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            buttonView.setEnabled(true);
+                                            host.refreshTab();
+                                        }
+                                    });
+                                }
+                            });
+                            return;
                         }
-                        Config.setWebhookEnabled(c, isChecked);
+                        Config.setWebhookEnabled(appCtx, isChecked);
                         if (isChecked) {
-                            SinkDispatcher.kickAll(c);
+                            SinkDispatcher.kickAll(appCtx);
                         }
-                        BridgeService.refresh(c);
+                        BridgeService.refresh(appCtx);
                         host.refreshTab();
                     }
                 });
@@ -962,6 +1239,17 @@ final class SettingsTab {
         watchDraft(urlInput, 2);
         body.addView(urlInput);
 
+        final TextView urlErrBanner = new TextView(c);
+        urlErrBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        urlErrBanner.setTextColor(t.warn);
+        urlErrBanner.setBackground(NaruTheme.stroked(c, t.warnSoft, t.warnStroke, 10, 1));
+        urlErrBanner.setPadding(UiKit.dp(c, 10), UiKit.dp(c, 8), UiKit.dp(c, 10), UiKit.dp(c, 8));
+        urlErrBanner.setVisibility(View.GONE);
+        LinearLayout.LayoutParams ueLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ueLp.topMargin = UiKit.dp(c, 6);
+        body.addView(urlErrBanner, ueLp);
+
         LinearLayout urlBtnRow = new LinearLayout(c);
         urlBtnRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
@@ -972,10 +1260,34 @@ final class SettingsTab {
         saveUrlBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                Config.setWebhookUrl(c, urlInput.getText().toString());
-                draftWebhookUrl = null;
-                host.toast("웹훅 URL 저장됨");
-                SinkDispatcher.kickAll(c);
+                String rawUrl = urlInput.getText().toString().trim();
+                if (rawUrl.isEmpty()) {
+                    if (Config.webhookEnabled(c)) {
+                        String msg = "웹훅 사용 중에는 유효한 URL을 입력해야 합니다.";
+                        urlErrBanner.setText(msg);
+                        urlErrBanner.setVisibility(View.VISIBLE);
+                        host.toast(msg);
+                        return;
+                    }
+                    Config.setWebhookUrl(c, "");
+                    draftWebhookUrl = null;
+                    urlErrBanner.setVisibility(View.GONE);
+                    host.toast("웹훅 URL이 비워졌습니다.");
+                    return;
+                }
+                try {
+                    String validated = WebhookClient.validateWebhookUrl(rawUrl);
+                    Config.setWebhookUrl(c, validated);
+                    draftWebhookUrl = null;
+                    urlErrBanner.setVisibility(View.GONE);
+                    host.toast("웹훅 URL 저장됨");
+                    SinkDispatcher.kickAll(c);
+                } catch (IllegalArgumentException e) {
+                    String msg = koreanWebhookError(e.getMessage());
+                    urlErrBanner.setText(msg);
+                    urlErrBanner.setVisibility(View.VISIBLE);
+                    host.toast(msg);
+                }
             }
         });
         LinearLayout.LayoutParams suLp = new LinearLayout.LayoutParams(
@@ -987,9 +1299,19 @@ final class SettingsTab {
         testBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String url = urlInput.getText().toString().trim();
-                Config.setWebhookUrl(c, url);
-                host.sendTestWebhook(url);
+                String rawUrl = urlInput.getText().toString().trim();
+                try {
+                    String validated = WebhookClient.validateWebhookUrl(rawUrl);
+                    Config.setWebhookUrl(c, validated);
+                    draftWebhookUrl = null;
+                    urlErrBanner.setVisibility(View.GONE);
+                    host.sendTestWebhook(validated);
+                } catch (IllegalArgumentException e) {
+                    String msg = koreanWebhookError(e.getMessage());
+                    urlErrBanner.setText(msg);
+                    urlErrBanner.setVisibility(View.VISIBLE);
+                    host.toast(msg);
+                }
             }
         });
         urlBtnRow.addView(testBtn, new LinearLayout.LayoutParams(
@@ -1001,6 +1323,25 @@ final class SettingsTab {
 
         body.addView(UiKit.makeSmallLabel(c, "앱 필터 (체크 없으면 전체 전송)"));
         addWebhookAppCheckboxes(c, t, host, body);
+    }
+
+    private static String koreanWebhookError(String raw) {
+        if (raw == null) {
+            return "유효하지 않은 웹훅 URL입니다.";
+        }
+        if (raw.contains("empty")) {
+            return "웹훅 URL을 입력하세요.";
+        }
+        if (raw.contains("loopback")) {
+            return "http:// URL은 로컬 루프백(127.0.0.1/localhost)만 허용됩니다.";
+        }
+        if (raw.contains("scheme")) {
+            return "지원하지 않는 URL 스킴입니다 (https:// 필수).";
+        }
+        if (raw.contains("missing host")) {
+            return "URL에 호스트 주소가 없습니다.";
+        }
+        return "웹훅 URL 형식이 올바르지 않습니다.";
     }
 
     private static void addWebhookTagCheckboxes(final Context c, NaruTheme t, LinearLayout body) {
@@ -1041,42 +1382,58 @@ final class SettingsTab {
 
     private static void addWebhookAppCheckboxes(
             final Context c,
-            NaruTheme t,
+            final NaruTheme t,
             final Host host,
             LinearLayout body) {
-        final Set<String> selected = new LinkedHashSet<String>(Config.webhookAppFilters(c));
-        Set<String> candidates = new LinkedHashSet<String>(OutboxStore.get(c).seenPackages());
-        candidates.addAll(selected);
+        final LinearLayout listHost = new LinearLayout(c);
+        listHost.setOrientation(LinearLayout.VERTICAL);
+        body.addView(listHost);
 
-        if (candidates.isEmpty()) {
-            body.addView(UiKit.makeSmallLabel(c, "수신된 앱 이력이 아직 없습니다 (전체 허용 상태)."));
-        } else {
-            for (final String pkg : candidates) {
-                CheckBox cb = new CheckBox(NaruTheme.themedContext(c));
-                cb.setText(UiKit.resolveAppLabel(c, pkg) + " (" + pkg + ")");
-                cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-                cb.setTextColor(t.text);
-                cb.setMinimumHeight(UiKit.dp(c, 48));
-                cb.setMinHeight(UiKit.dp(c, 48));
-                t.styleCheckBox(cb);
-                cb.setChecked(selected.contains(pkg));
-                cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+        final Context appCtx = c.getApplicationContext();
+        final Set<String> selected = new LinkedHashSet<String>(Config.webhookAppFilters(c));
+        BG_EXEC.execute(new Runnable() {
+            @Override
+            public void run() {
+                final Set<String> candidates = new LinkedHashSet<String>(OutboxStore.get(appCtx).seenPackages());
+                candidates.addAll(selected);
+                MAIN_HANDLER.post(new Runnable() {
                     @Override
-                    public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                        if (isChecked) {
-                            selected.add(pkg);
-                        } else {
-                            selected.remove(pkg);
+                    public void run() {
+                        listHost.removeAllViews();
+                        if (candidates.isEmpty()) {
+                            listHost.addView(UiKit.makeSmallLabel(
+                                    c, "수신된 앱 이력이 아직 없습니다 (전체 허용 상태)."));
+                            return;
                         }
-                        Config.setWebhookAppFilters(c, selected);
+                        for (final String pkg : candidates) {
+                            CheckBox cb = new CheckBox(NaruTheme.themedContext(c));
+                            cb.setText(UiKit.resolveAppLabel(c, pkg) + " (" + pkg + ")");
+                            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                            cb.setTextColor(t.text);
+                            cb.setMinimumHeight(UiKit.dp(c, 48));
+                            cb.setMinHeight(UiKit.dp(c, 48));
+                            t.styleCheckBox(cb);
+                            cb.setChecked(selected.contains(pkg));
+                            cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                                @Override
+                                public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                                    if (isChecked) {
+                                        selected.add(pkg);
+                                    } else {
+                                        selected.remove(pkg);
+                                    }
+                                    Config.setWebhookAppFilters(c, selected);
+                                }
+                            });
+                            LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                            cbLp.bottomMargin = UiKit.dp(c, 4);
+                            listHost.addView(cb, cbLp);
+                        }
                     }
                 });
-                LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                cbLp.bottomMargin = UiKit.dp(c, 4);
-                body.addView(cb, cbLp);
             }
-        }
+        });
 
         Button pickAppsBtn = UiKit.makeActionButton(c, "설치된 앱에서 필터 추가", false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1089,6 +1446,175 @@ final class SettingsTab {
             }
         });
         body.addView(pickAppsBtn, lp);
+    }
+
+    private static void addDiagnosticsAndBackupCard(
+            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+        LinearLayout card = UiKit.makeCard(c, parent);
+        UiKit.addCardTitle(c, card, "진단 및 백업", NaruIcons.icon(c, NaruIcons.SHIELD, t.textSecondary));
+
+        Button healthBtn = UiKit.makeActionButton(c, "상태 진단 복사 (JSON)", false);
+        healthBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final Context appCtx = c.getApplicationContext();
+                BG_EXEC.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final String json = Config.buildHealthJson(appCtx, OutboxStore.get(appCtx));
+                        MAIN_HANDLER.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isAlive(c)) {
+                                return;
+                            }
+                            copyPlainText(c, "naru_health", json);
+                            host.toast("상태 진단 JSON을 클립보드에 복사했습니다.");
+                        }
+                        });
+                    }
+                });
+            }
+        });
+        card.addView(healthBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        card.addView(UiKit.makeSmallLabel(
+                c, "비밀값(OAuth 토큰·NARU_KEY·웹훅 URL)을 제외한 설정과 직접 규칙만 JSON으로 내보냅니다."));
+
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rLp.topMargin = UiKit.dp(c, 4);
+
+        Button exportBtn = UiKit.makeActionButton(c, "설정·규칙 내보내기", false, false, 8);
+        exportBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                exportSettingsDialog(c, host);
+            }
+        });
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp1.rightMargin = UiKit.dp(c, 8);
+        row.addView(exportBtn, lp1);
+
+        Button importBtn = UiKit.makeActionButton(c, "설정·규칙 가져오기", false, false, 8);
+        importBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showImportSettingsDialog(c, host);
+            }
+        });
+        row.addView(importBtn, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(row, rLp);
+    }
+
+    private static void exportSettingsDialog(final Context c, final Host host) {
+        final Context appCtx = c.getApplicationContext();
+        BG_EXEC.execute(new Runnable() {
+            @Override
+            public void run() {
+                final String json = Config.exportNonSecretSettingsJson(appCtx, OutboxStore.get(appCtx));
+                MAIN_HANDLER.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isAlive(c)) {
+                            return;
+                        }
+                        copyPlainText(c, "naru_settings", json);
+                        NaruTheme t = NaruTheme.of(c);
+                        EditText viewer = new EditText(NaruTheme.themedContext(c));
+                        viewer.setText(json);
+                        viewer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                        viewer.setTypeface(Typeface.MONOSPACE);
+                        viewer.setTextColor(t.text);
+                        viewer.setFocusable(false);
+                        viewer.setMaxLines(10);
+                        int pad = UiKit.dp(c, 12);
+                        viewer.setPadding(pad, pad, pad, pad);
+                        NaruTheme.newAlertDialog(c)
+                                .setTitle("설정·규칙 JSON (복사됨)")
+                                .setView(viewer)
+                                .setPositiveButton("다시 복사", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface dialog, int which) {
+                                        copyPlainText(c, "naru_settings", json);
+                                        host.toast("설정·규칙 JSON을 클립보드에 복사했습니다.");
+                                    }
+                                })
+                                .setNegativeButton("닫기", null)
+                                .show();
+                    }
+                });
+            }
+        });
+    }
+
+    private static void showImportSettingsDialog(final Context c, final Host host) {
+        NaruTheme t = NaruTheme.of(c);
+        final EditText input = new EditText(NaruTheme.themedContext(c));
+        input.setTextColor(t.text);
+        input.setHintTextColor(t.textMuted);
+        input.setHint("{\"v\":1,\"excluded_apps\":[...],\"tag_overrides\":[...]}");
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        input.setTypeface(Typeface.MONOSPACE);
+        input.setMinLines(4);
+        input.setMaxLines(10);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        int pad = UiKit.dp(c, 12);
+        input.setPadding(pad, pad, pad, pad);
+
+        NaruTheme.newAlertDialog(c)
+                .setTitle("설정·규칙 가져오기 (JSON)")
+                .setView(input)
+                .setPositiveButton("가져오기", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        final String raw = input.getText().toString();
+                        final Context appCtx = c.getApplicationContext();
+                        BG_EXEC.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    final int applied = Config.importNonSecretSettingsJson(
+                                            appCtx, OutboxStore.get(appCtx), raw);
+                                    MAIN_HANDLER.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (!isAlive(c)) {
+                                                return;
+                                            }
+                                            host.toast("설정·규칙 " + applied + "건을 반영했습니다.");
+                                            host.refreshTab();
+                                        }
+                                    });
+                                } catch (final Exception e) {
+                                    MAIN_HANDLER.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (!isAlive(c)) {
+                                                return;
+                                            }
+                                            host.toast("가져오기 실패: " + e.getMessage());
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    private static void copyPlainText(Context c, String label, String value) {
+        ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, value));
+        }
     }
 
     private static void confirmDisconnectDrive(final Context c, final Host host) {
@@ -1138,7 +1664,7 @@ final class SettingsTab {
         input.setContentDescription("NARU_KEY 암호화 키 입력");
         int pad = UiKit.dp(c, 16);
         input.setPadding(pad, UiKit.dp(c, 12), pad, UiKit.dp(c, 12));
-        NaruTheme.newAlertDialog(c)
+        AlertDialog dialog = NaruTheme.newAlertDialog(c)
                 .setTitle("NARU_KEY 가져오기")
                 .setView(input)
                 .setPositiveButton("적용", new DialogInterface.OnClickListener() {
@@ -1154,7 +1680,9 @@ final class SettingsTab {
                     }
                 })
                 .setNegativeButton("취소", null)
-                .show();
+                .create();
+        UiKit.applySecureFlag(dialog);
+        dialog.show();
     }
 
     private static void confirmPlaintextTextMode(final Context c, final Host host) {

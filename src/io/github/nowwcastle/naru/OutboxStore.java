@@ -24,20 +24,18 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
-/**
- * Unified SQLite WAL outbox (outbox.db) replacing dual queue.db + drive.db.
- * Holds events, independent sink cursors, daily Drive file caches, SAF audio upload state,
- * 48h/max-50 unclassified groups, and O(1)-cached tag overrides.
- */
 public final class OutboxStore extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "outbox.db";
-    private static final int DB_VERSION = 1;
+    public static final int DB_VERSION = 2;
     private static final int RECENT_IDS_CAP = 512;
+    private static final long DEDUP_RETENTION_MS = 72L * 3600_000L;
     private static final Pattern DAY_KEY_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
 
     public static final String SINK_GDRIVE = "gdrive";
     public static final String SINK_WEBHOOK = "webhook";
+    public static final String SOURCE_LOCAL = "local";
+    public static final String SOURCE_REMOTE = "remote";
 
     public static final int AUDIO_STATE_PENDING = 0;
     public static final int AUDIO_STATE_DONE = 1;
@@ -45,6 +43,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
 
     private static volatile OutboxStore instance;
 
+    private final Context appContext;
     private final Object writeLock = new Object();
     private final File dayCacheDir;
     private volatile boolean overridesLoaded;
@@ -55,120 +54,72 @@ public final class OutboxStore extends SQLiteOpenHelper {
                 protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
                     return size() > RECENT_IDS_CAP;
                 }
-            }
-    );
+            });
 
     public static final class EventRow {
-        public final long seq;
-        public final String id;
-        public final String dayKey;
-        public final long tsMs;
-        public final String kind;
-        public final String pkg;
-        public final String tag;
-        public final String payloadJson;
-        public final String driveLine;
-
-        public EventRow(
-                long seq,
-                String id,
-                String dayKey,
-                long tsMs,
-                String kind,
-                String pkg,
-                String tag,
-                String payloadJson,
-                String driveLine) {
-            this.seq = seq;
-            this.id = id;
-            this.dayKey = dayKey;
-            this.tsMs = tsMs;
-            this.kind = kind;
-            this.pkg = pkg;
-            this.tag = tag;
-            this.payloadJson = payloadJson;
-            this.driveLine = driveLine;
+        public final long seq, tsMs;
+        public final String id, dayKey, kind, pkg, tag, payloadJson, driveLine;
+        public EventRow(long seq, String id, String dayKey, long tsMs, String kind,
+                String pkg, String tag, String payloadJson, String driveLine) {
+            this.seq = seq; this.id = id; this.dayKey = dayKey; this.tsMs = tsMs;
+            this.kind = kind; this.pkg = pkg; this.tag = tag;
+            this.payloadJson = payloadJson; this.driveLine = driveLine;
         }
     }
 
     public static final class DayFileRow {
-        public final String dayKey;
-        public final String fileId;
+        public final String dayKey, fileId, cachedJsonl;
         public final int created;
-        public final String cachedJsonl;
         public final long syncedSeq;
-
         public DayFileRow(String dayKey, String fileId, int created, String cachedJsonl, long syncedSeq) {
-            this.dayKey = dayKey;
-            this.fileId = fileId;
-            this.created = created;
-            this.cachedJsonl = cachedJsonl;
-            this.syncedSeq = syncedSeq;
+            this.dayKey = dayKey; this.fileId = fileId; this.created = created;
+            this.cachedJsonl = cachedJsonl; this.syncedSeq = syncedSeq;
         }
     }
 
     public static final class AudioCandidate {
-        public final String docUri;
-        public final String relPath;
-        public final long size;
-        public final long mtimeMs;
-        public final String month;
-
+        public final String docUri, relPath, month;
+        public final long size, mtimeMs;
         public AudioCandidate(String docUri, String relPath, long size, long mtimeMs, String month) {
-            this.docUri = docUri;
-            this.relPath = relPath;
-            this.size = size;
-            this.mtimeMs = mtimeMs;
-            this.month = month;
+            this.docUri = docUri; this.relPath = relPath; this.size = size;
+            this.mtimeMs = mtimeMs; this.month = month;
         }
     }
 
     public static final class AudioUploadRow {
-        public String docUri;
-        public String relPath;
-        public long size;
-        public long mtimeMs;
-        public String month;
-        public int state;
-        public String fileId;
-        public String sessionUri;
-        public String stagingPath;
-        public long encSize;
-        public int attempts;
-        public long nextTryMs;
-        public long doneMs;
+        public String docUri, relPath, month, fileId, sessionUri, stagingPath;
+        public long size, mtimeMs, encSize, nextTryMs, doneMs;
+        public int state, attempts;
     }
 
     public static final class UnclassifiedGroupRow {
-        public final String groupKey;
-        public final String pkg;
-        public final String app;
-        public final String channelId;
-        public final String sender;
-        public final String sampleTitle;
-        public final String sampleBody;
+        public final String groupKey, pkg, app, channelId, sender, sampleTitle, sampleBody;
         public final int count;
         public final long lastSeenMs;
+        public UnclassifiedGroupRow(String groupKey, String pkg, String app, String channelId,
+                String sender, String sampleTitle, String sampleBody, int count, long lastSeenMs) {
+            this.groupKey = groupKey; this.pkg = pkg; this.app = app;
+            this.channelId = channelId; this.sender = sender;
+            this.sampleTitle = sampleTitle; this.sampleBody = sampleBody;
+            this.count = count; this.lastSeenMs = lastSeenMs;
+        }
+    }
 
-        public UnclassifiedGroupRow(
-                String groupKey,
-                String pkg,
-                String app,
-                String channelId,
-                String sender,
-                String sampleTitle,
-                String sampleBody,
-                int count,
-                long lastSeenMs) {
-            this.groupKey = groupKey;
-            this.pkg = pkg;
-            this.app = app;
-            this.channelId = channelId;
-            this.sender = sender;
-            this.sampleTitle = sampleTitle;
-            this.sampleBody = sampleBody;
-            this.count = count;
-            this.lastSeenMs = lastSeenMs;
+    public static final class TagOverrideRow {
+        public final String groupKey, tag, source;
+        public final long updatedMs;
+        public TagOverrideRow(String groupKey, String tag, String source, long updatedMs) {
+            this.groupKey = groupKey; this.tag = tag; this.source = source; this.updatedMs = updatedMs;
+        }
+    }
+
+    private static final class OverrideEntry {
+        final String groupKey, tag, source;
+        final long updatedMs;
+        final int deleted;
+        OverrideEntry(String groupKey, String tag, long updatedMs, String source, int deleted) {
+            this.groupKey = groupKey; this.tag = tag; this.updatedMs = updatedMs;
+            this.source = source; this.deleted = deleted;
         }
     }
 
@@ -185,7 +136,8 @@ public final class OutboxStore extends SQLiteOpenHelper {
 
     private OutboxStore(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
-        this.dayCacheDir = new File(context.getApplicationContext().getFilesDir(), "day_cache");
+        this.appContext = context.getApplicationContext();
+        this.dayCacheDir = new File(this.appContext.getFilesDir(), "day_cache");
         setWriteAheadLoggingEnabled(true);
     }
 
@@ -198,66 +150,127 @@ public final class OutboxStore extends SQLiteOpenHelper {
     @Override
     public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS events("
-                + "seq INTEGER PRIMARY KEY AUTOINCREMENT,"
-                + "id TEXT NOT NULL UNIQUE,"
-                + "day_key TEXT NOT NULL,"
-                + "ts_ms INTEGER NOT NULL,"
-                + "kind TEXT NOT NULL,"
-                + "pkg TEXT NOT NULL DEFAULT '',"
-                + "tag TEXT NOT NULL DEFAULT 'unclassified',"
-                + "payload_json TEXT NOT NULL,"
-                + "drive_line TEXT NOT NULL)");
+                + "seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, day_key TEXT NOT NULL,"
+                + "ts_ms INTEGER NOT NULL, kind TEXT NOT NULL, pkg TEXT NOT NULL DEFAULT '',"
+                + "tag TEXT NOT NULL DEFAULT 'unclassified', payload_json TEXT NOT NULL, drive_line TEXT NOT NULL)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_events_day_seq ON events(day_key, seq)");
-
         db.execSQL("CREATE TABLE IF NOT EXISTS sink_cursors("
-                + "sink_id TEXT PRIMARY KEY,"
-                + "last_seq INTEGER NOT NULL DEFAULT 0,"
-                + "updated_ms INTEGER NOT NULL DEFAULT 0)");
-
+                + "sink_id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL DEFAULT 0, updated_ms INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS day_files("
-                + "day_key TEXT PRIMARY KEY,"
-                + "file_id TEXT NOT NULL,"
-                + "created INTEGER NOT NULL DEFAULT 0,"
-                + "cached_jsonl TEXT NOT NULL DEFAULT '',"
-                + "synced_seq INTEGER NOT NULL DEFAULT 0)");
-
+                + "day_key TEXT PRIMARY KEY, file_id TEXT NOT NULL, created INTEGER NOT NULL DEFAULT 0,"
+                + "cached_jsonl TEXT NOT NULL DEFAULT '', synced_seq INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE IF NOT EXISTS audio_uploads("
-                + "doc_uri TEXT PRIMARY KEY,"
-                + "rel_path TEXT NOT NULL,"
-                + "size INTEGER NOT NULL,"
-                + "mtime_ms INTEGER NOT NULL,"
-                + "month TEXT NOT NULL,"
-                + "state INTEGER NOT NULL DEFAULT 0,"
-                + "file_id TEXT,"
-                + "session_uri TEXT,"
-                + "staging_path TEXT,"
-                + "enc_size INTEGER NOT NULL DEFAULT 0,"
-                + "attempts INTEGER NOT NULL DEFAULT 0,"
-                + "next_try_ms INTEGER NOT NULL DEFAULT 0,"
-                + "done_ms INTEGER NOT NULL DEFAULT 0)");
+                + "doc_uri TEXT PRIMARY KEY, rel_path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL,"
+                + "month TEXT NOT NULL, state INTEGER NOT NULL DEFAULT 0, file_id TEXT, session_uri TEXT,"
+                + "staging_path TEXT, enc_size INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,"
+                + "next_try_ms INTEGER NOT NULL DEFAULT 0, done_ms INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_audio_pending ON audio_uploads(state, mtime_ms)");
-
         db.execSQL("CREATE TABLE IF NOT EXISTS unclassified_groups("
-                + "group_key TEXT PRIMARY KEY,"
-                + "pkg TEXT NOT NULL,"
-                + "app TEXT NOT NULL,"
-                + "channel_id TEXT NOT NULL,"
-                + "sender TEXT NOT NULL,"
-                + "sample_title TEXT NOT NULL,"
-                + "sample_body TEXT NOT NULL,"
-                + "count INTEGER NOT NULL DEFAULT 1,"
-                + "last_seen_ms INTEGER NOT NULL)");
+                + "group_key TEXT PRIMARY KEY, pkg TEXT NOT NULL, app TEXT NOT NULL, channel_id TEXT NOT NULL,"
+                + "sender TEXT NOT NULL, sample_title TEXT NOT NULL, sample_body TEXT NOT NULL,"
+                + "count INTEGER NOT NULL DEFAULT 1, last_seen_ms INTEGER NOT NULL)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_unclassified_seen ON unclassified_groups(last_seen_ms DESC)");
-
         db.execSQL("CREATE TABLE IF NOT EXISTS tag_overrides("
-                + "group_key TEXT PRIMARY KEY,"
-                + "tag TEXT NOT NULL,"
-                + "updated_ms INTEGER NOT NULL)");
+                + "group_key TEXT PRIMARY KEY, tag TEXT NOT NULL, updated_ms INTEGER NOT NULL,"
+                + "source TEXT NOT NULL DEFAULT 'local', deleted INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS dedup_ids(id TEXT PRIMARY KEY, seen_ms INTEGER NOT NULL)");
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // Version 1 initial schema.
+        if (oldVersion < 2) {
+            db.beginTransaction();
+            try {
+                Set<String> cols = tableColumns(db, "tag_overrides");
+                if (!cols.contains("source")) {
+                    db.execSQL("ALTER TABLE tag_overrides ADD COLUMN source TEXT NOT NULL DEFAULT 'local'");
+                }
+                if (!cols.contains("deleted")) {
+                    db.execSQL("ALTER TABLE tag_overrides ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0");
+                }
+                db.execSQL("CREATE TABLE IF NOT EXISTS dedup_ids(id TEXT PRIMARY KEY, seen_ms INTEGER NOT NULL)");
+                normalizeTagOverridesInPlace(db);
+                db.setTransactionSuccessful();
+                overridesLoaded = false;
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    private static Set<String> tableColumns(SQLiteDatabase db, String table) {
+        Set<String> cols = new HashSet<String>();
+        try (Cursor c = db.rawQuery("PRAGMA table_info(" + table + ")", null)) {
+            while (c.moveToNext()) {
+                cols.add(c.getString(1));
+            }
+        }
+        return cols;
+    }
+
+    private static void normalizeTagOverridesInPlace(SQLiteDatabase db) {
+        Map<String, OverrideEntry> merged = new LinkedHashMap<String, OverrideEntry>();
+        boolean changed = false;
+        try (Cursor c = db.rawQuery("SELECT group_key, tag, updated_ms, source, deleted FROM tag_overrides", null)) {
+            while (c.moveToNext()) {
+                String rawKey = c.getString(0);
+                String tag = c.getString(1);
+                long updatedMs = c.getLong(2);
+                String src = SOURCE_REMOTE.equals(c.getString(3)) ? SOURCE_REMOTE : SOURCE_LOCAL;
+                int deleted = c.getInt(4);
+                String normKey = normalizeStoredGroupKey(rawKey);
+                if (!normKey.equals(rawKey)) {
+                    changed = true;
+                }
+                OverrideEntry prev = merged.get(normKey);
+                if (prev == null) {
+                    merged.put(normKey, new OverrideEntry(normKey, tag, updatedMs, src, deleted));
+                } else {
+                    changed = true;
+                    if (updatedMs > prev.updatedMs
+                            || (updatedMs == prev.updatedMs && SOURCE_LOCAL.equals(src) && !SOURCE_LOCAL.equals(prev.source))) {
+                        merged.put(normKey, new OverrideEntry(normKey, tag, updatedMs, src, deleted));
+                    }
+                }
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        db.delete("tag_overrides", null, null);
+        for (OverrideEntry st : merged.values()) {
+            ContentValues cv = new ContentValues();
+            cv.put("group_key", st.groupKey);
+            cv.put("tag", st.tag);
+            cv.put("updated_ms", st.updatedMs);
+            cv.put("source", st.source);
+            cv.put("deleted", st.deleted);
+            db.insertWithOnConflict("tag_overrides", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+    }
+
+    private static String[] splitGroupKey(String key) {
+        if (key == null) {
+            return new String[]{"", "", ""};
+        }
+        int first = key.indexOf('|');
+        if (first < 0) {
+            return new String[]{key, "", ""};
+        }
+        int second = key.indexOf('|', first + 1);
+        if (second < 0) {
+            return new String[]{key.substring(0, first), key.substring(first + 1), ""};
+        }
+        return new String[]{key.substring(0, first), key.substring(first + 1, second), key.substring(second + 1)};
+    }
+
+    static String normalizeStoredGroupKey(String rawKey) {
+        String[] p = splitGroupKey(rawKey);
+        return EventRules.normalizedGroupKey(p[0], p[1], p[2]);
+    }
+
+    static String extractPackagePart(String groupKey) {
+        return splitGroupKey(groupKey)[0];
     }
 
     private void ensureOverridesLoaded() {
@@ -265,24 +278,34 @@ public final class OutboxStore extends SQLiteOpenHelper {
             return;
         }
         synchronized (writeLock) {
-            if (overridesLoaded) {
-                return;
-            }
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery("SELECT group_key, tag FROM tag_overrides", null);
-            try {
-                while (c.moveToNext()) {
-                    String gk = c.getString(0);
-                    String tag = c.getString(1);
-                    if (gk != null && tag != null && !tag.trim().isEmpty()) {
-                        tagOverrides.put(gk, tag.trim());
-                    }
-                }
-                overridesLoaded = true;
-            } finally {
-                c.close();
+            if (!overridesLoaded) {
+                reloadOverridesLocked(getReadableDatabase());
             }
         }
+    }
+
+    private void reloadOverridesLocked(SQLiteDatabase db) {
+        Map<String, String> remote = new LinkedHashMap<String, String>();
+        Map<String, String> local = new LinkedHashMap<String, String>();
+        try (Cursor c = db.rawQuery("SELECT group_key, tag, source FROM tag_overrides WHERE deleted = 0", null)) {
+            while (c.moveToNext()) {
+                String gk = c.getString(0);
+                String tag = c.getString(1);
+                if (gk == null || tag == null || tag.trim().isEmpty()) {
+                    continue;
+                }
+                if (SOURCE_REMOTE.equals(c.getString(2))) {
+                    remote.put(gk, tag.trim());
+                } else {
+                    local.put(gk, tag.trim());
+                }
+            }
+        }
+        // Load remote first, then local on top so local ALWAYS wins.
+        tagOverrides.clear();
+        tagOverrides.putAll(remote);
+        tagOverrides.putAll(local);
+        overridesLoaded = true;
     }
 
     public Map<String, String> tagOverrides() {
@@ -290,28 +313,129 @@ public final class OutboxStore extends SQLiteOpenHelper {
         return Collections.unmodifiableMap(tagOverrides);
     }
 
+    public List<TagOverrideRow> listTagOverrides() {
+        synchronized (writeLock) {
+            List<TagOverrideRow> rows = new ArrayList<TagOverrideRow>();
+            try (Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT group_key, tag, source, updated_ms FROM tag_overrides "
+                            + "WHERE deleted = 0 ORDER BY source ASC, updated_ms DESC", null)) {
+                while (c.moveToNext()) {
+                    rows.add(new TagOverrideRow(c.getString(0), c.getString(1),
+                            SOURCE_REMOTE.equals(c.getString(2)) ? SOURCE_REMOTE : SOURCE_LOCAL,
+                            c.getLong(3)));
+                }
+            }
+            return rows;
+        }
+    }
+
+    public boolean deleteTagOverride(String groupKey) {
+        if (groupKey == null || groupKey.isEmpty()) {
+            return false;
+        }
+        String normKey = normalizeStoredGroupKey(groupKey);
+        synchronized (writeLock) {
+            SQLiteDatabase db = getWritableDatabase();
+            int deleted = 0;
+            boolean committed = false;
+            db.beginTransaction();
+            try {
+                deleted = db.delete("tag_overrides", "group_key = ? AND source = ?",
+                        new String[]{normKey, SOURCE_LOCAL});
+                db.setTransactionSuccessful();
+                committed = true;
+            } finally {
+                db.endTransaction();
+            }
+            if (committed) {
+                reloadOverridesLocked(db);
+            }
+            return deleted > 0;
+        }
+    }
+
+    public void restoreTagOverride(String groupKey, String tag, String source, long updatedMs) {
+        if (groupKey == null || groupKey.isEmpty() || tag == null || tag.trim().isEmpty()) {
+            return;
+        }
+        String normKey = normalizeStoredGroupKey(groupKey);
+        String safeSource = SOURCE_REMOTE.equals(source) ? SOURCE_REMOTE : SOURCE_LOCAL;
+        long safeTs = updatedMs > 0L ? updatedMs : System.currentTimeMillis();
+        synchronized (writeLock) {
+            SQLiteDatabase db = getWritableDatabase();
+            boolean committed = false;
+            db.beginTransaction();
+            try {
+                ContentValues cv = new ContentValues();
+                cv.put("group_key", normKey);
+                cv.put("tag", tag.trim());
+                cv.put("updated_ms", safeTs);
+                cv.put("source", safeSource);
+                cv.put("deleted", 0);
+                db.insertWithOnConflict("tag_overrides", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                db.setTransactionSuccessful();
+                committed = true;
+            } finally {
+                db.endTransaction();
+            }
+            if (committed) {
+                reloadOverridesLocked(db);
+            }
+        }
+    }
+
+    public void replaceRemoteOverrides(Map<String, String> remoteEntries, long nowMs) {
+        long safeTs = nowMs > 0L ? nowMs : System.currentTimeMillis();
+        synchronized (writeLock) {
+            SQLiteDatabase db = getWritableDatabase();
+            boolean committed = false;
+            db.beginTransaction();
+            try {
+                db.delete("tag_overrides", "source = ?", new String[]{SOURCE_REMOTE});
+                if (remoteEntries != null) {
+                    for (Map.Entry<String, String> e : remoteEntries.entrySet()) {
+                        String rawKey = e.getKey();
+                        String rawTag = e.getValue();
+                        if (rawKey == null || rawKey.isEmpty() || rawTag == null || rawTag.trim().isEmpty()) {
+                            continue;
+                        }
+                        String normKey = normalizeStoredGroupKey(rawKey);
+                        String cleanTag = rawTag.trim();
+                        if ("ignore".equals(cleanTag)
+                                && EventRules.isProtectedIgnorePackage(extractPackagePart(normKey))) {
+                            continue;
+                        }
+                        ContentValues cv = new ContentValues();
+                        cv.put("group_key", normKey);
+                        cv.put("tag", cleanTag);
+                        cv.put("updated_ms", safeTs);
+                        cv.put("source", SOURCE_REMOTE);
+                        cv.put("deleted", 0);
+                        // CONFLICT_IGNORE preserves any existing source='local' override on the same key.
+                        db.insertWithOnConflict("tag_overrides", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
+                    }
+                }
+                db.setTransactionSuccessful();
+                committed = true;
+            } finally {
+                db.endTransaction();
+            }
+            if (committed) {
+                reloadOverridesLocked(db);
+            }
+        }
+    }
+
     public boolean enqueueBuiltEvent(
-            Context c,
-            long tsMs,
-            String kind,
-            String pkg,
-            String app,
-            String channelId,
-            String category,
-            String conversationKey,
-            String sender,
-            String title,
-            String body,
-            String tag,
-            String canonicalIdentity,
-            Map<String, Object> extraFields) {
+            Context c, long tsMs, String kind, String pkg, String app, String channelId,
+            String category, String conversationKey, String sender, String title, String body,
+            String tag, String canonicalIdentity, Map<String, Object> extraFields) {
         boolean encryptText = Config.encryptText(c);
         Crypto.KeySet keySet = encryptText ? Config.getKeySet(c) : null;
         String id = Crypto.computeId(keySet, canonicalIdentity, encryptText);
         if (recentIds.containsKey(id)) {
             return false;
         }
-
         tsMs = EventRules.timestamp(tsMs, System.currentTimeMillis());
         ZoneId zone = ZoneId.systemDefault();
         String isoTime = EventRules.isoTime(tsMs, zone);
@@ -328,56 +452,42 @@ public final class OutboxStore extends SQLiteOpenHelper {
         String safeTag = (tag == null || tag.trim().isEmpty()) ? "unclassified" : tag.trim();
 
         boolean maskDrive = Config.maskSensitive(c);
-        String driveConv = maskDrive ? Masker.maskText(safeConv) : safeConv;
-        String driveSender = maskDrive ? Masker.maskText(safeSender) : safeSender;
-        String driveTitle = maskDrive ? Masker.maskText(safeTitle) : safeTitle;
-        String driveBody = maskDrive ? Masker.maskBodyWithContext(safeTag, safeTitle, safeBody) : safeBody;
-
         Map<String, Object> driveInner = buildEventMap(
                 tsMs, isoTime, safeKind, safePkg, safeApp, safeChan, safeCat,
-                driveConv, driveSender, driveTitle, driveBody, safeTag, maskDrive, extraFields);
+                maskDrive ? Masker.maskText(safeConv) : safeConv,
+                maskDrive ? Masker.maskText(safeSender) : safeSender,
+                maskDrive ? Masker.maskText(safeTitle) : safeTitle,
+                maskDrive ? Masker.maskBodyWithContext(safeTag, safeTitle, safeBody) : safeBody,
+                safeTag, maskDrive, extraFields);
 
         String driveLine;
         if (encryptText) {
             driveLine = Crypto.encryptLine(keySet, id, tsMs, MiniJson.oneLine(MiniJson.stringify(driveInner)));
         } else {
-            Map<String, Object> plainEnvelope = new LinkedHashMap<String, Object>();
-            plainEnvelope.put("v", Integer.valueOf(1));
-            plainEnvelope.put("id", id);
-            plainEnvelope.put("encrypted", Boolean.FALSE);
-            plainEnvelope.putAll(driveInner);
-            driveLine = MiniJson.oneLine(MiniJson.stringify(plainEnvelope));
+            Map<String, Object> plain = new LinkedHashMap<String, Object>();
+            plain.put("v", Integer.valueOf(1));
+            plain.put("id", id);
+            plain.put("encrypted", Boolean.FALSE);
+            plain.putAll(driveInner);
+            driveLine = MiniJson.oneLine(MiniJson.stringify(plain));
         }
 
-        // Webhook payload_json is ALWAYS masked, and encrypted at rest when encryptText is enabled.
-        Map<String, Object> webhookPayload = buildEventMap(
-                tsMs, isoTime, safeKind, safePkg, safeApp, safeChan, safeCat,
-                Masker.maskText(safeConv), Masker.maskText(safeSender),
-                Masker.maskText(safeTitle), Masker.maskBodyWithContext(safeTag, safeTitle, safeBody),
-                safeTag, true, extraFields);
-        String webhookPlain = MiniJson.oneLine(MiniJson.stringify(webhookPayload));
-        String payloadJson = encryptText
-                ? Crypto.encryptLine(keySet, id, tsMs, webhookPlain)
-                : webhookPlain;
-
+        String payloadJson = "";
+        if (Config.webhookEnabled(c)) {
+            Map<String, Object> wh = buildEventMap(
+                    tsMs, isoTime, safeKind, safePkg, safeApp, safeChan, safeCat,
+                    Masker.maskText(safeConv), Masker.maskText(safeSender), Masker.maskText(safeTitle),
+                    Masker.maskBodyWithContext(safeTag, safeTitle, safeBody), safeTag, true, extraFields);
+            String whPlain = MiniJson.oneLine(MiniJson.stringify(wh));
+            payloadJson = encryptText ? Crypto.encryptLine(keySet, id, tsMs, whPlain) : whPlain;
+        }
         return enqueueEvent(id, dayKey, tsMs, safeKind, safePkg, safeTag, payloadJson, driveLine);
     }
 
     private static Map<String, Object> buildEventMap(
-            long tsMs,
-            String isoTime,
-            String kind,
-            String pkg,
-            String app,
-            String channelId,
-            String category,
-            String conversationKey,
-            String sender,
-            String title,
-            String body,
-            String tag,
-            boolean masked,
-            Map<String, Object> extraFields) {
+            long tsMs, String isoTime, String kind, String pkg, String app, String channelId,
+            String category, String conversationKey, String sender, String title, String body,
+            String tag, boolean masked, Map<String, Object> extraFields) {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         m.put("ts_ms", Long.valueOf(tsMs));
         m.put("iso_time", isoTime);
@@ -398,19 +508,9 @@ public final class OutboxStore extends SQLiteOpenHelper {
         return m;
     }
 
-    public boolean enqueueEvent(
-            String id,
-            String dayKey,
-            long tsMs,
-            String kind,
-            String pkg,
-            String tag,
-            String payloadJson,
-            String driveLine) {
-        if (id == null || id.isEmpty()) {
-            return false;
-        }
-        if (recentIds.containsKey(id)) {
+    public boolean enqueueEvent(String id, String dayKey, long tsMs, String kind,
+            String pkg, String tag, String payloadJson, String driveLine) {
+        if (id == null || id.isEmpty() || recentIds.containsKey(id)) {
             return false;
         }
         synchronized (writeLock) {
@@ -418,34 +518,45 @@ public final class OutboxStore extends SQLiteOpenHelper {
                 return false;
             }
             SQLiteDatabase db = getWritableDatabase();
-            ContentValues cv = new ContentValues();
-            cv.put("id", id);
-            cv.put("day_key", dayKey);
-            cv.put("ts_ms", tsMs);
-            cv.put("kind", kind);
-            cv.put("pkg", pkg == null ? "" : pkg);
-            cv.put("tag", tag == null ? "unclassified" : tag);
-            cv.put("payload_json", payloadJson);
-            cv.put("drive_line", driveLine);
-            long rowId = db.insertWithOnConflict("events", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
-            recentIds.put(id, Boolean.TRUE);
-            return rowId != -1L;
+            db.beginTransaction();
+            try {
+                boolean alreadySeen;
+                try (Cursor dc = db.rawQuery("SELECT 1 FROM dedup_ids WHERE id = ? LIMIT 1", new String[]{id})) {
+                    alreadySeen = dc.moveToFirst();
+                }
+                if (alreadySeen) {
+                    recentIds.put(id, Boolean.TRUE);
+                    db.setTransactionSuccessful();
+                    return false;
+                }
+                ContentValues cv = new ContentValues();
+                cv.put("id", id);
+                cv.put("day_key", dayKey);
+                cv.put("ts_ms", tsMs);
+                cv.put("kind", kind);
+                cv.put("pkg", pkg == null ? "" : pkg);
+                cv.put("tag", tag == null ? "unclassified" : tag);
+                cv.put("payload_json", payloadJson == null ? "" : payloadJson);
+                cv.put("drive_line", driveLine);
+                long rowId = db.insertWithOnConflict("events", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
+                ContentValues dv = new ContentValues();
+                dv.put("id", id);
+                dv.put("seen_ms", tsMs);
+                db.insertWithOnConflict("dedup_ids", null, dv, SQLiteDatabase.CONFLICT_IGNORE);
+                db.setTransactionSuccessful();
+                recentIds.put(id, Boolean.TRUE);
+                return rowId != -1L;
+            } finally {
+                db.endTransaction();
+            }
         }
     }
 
     public long getSinkCursor(String sinkId) {
         synchronized (writeLock) {
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery(
-                    "SELECT last_seq FROM sink_cursors WHERE sink_id = ?",
-                    new String[]{sinkId});
-            try {
-                if (c.moveToFirst()) {
-                    return c.getLong(0);
-                }
-                return 0L;
-            } finally {
-                c.close();
+            try (Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT last_seq FROM sink_cursors WHERE sink_id = ?", new String[]{sinkId})) {
+                return c.moveToFirst() ? c.getLong(0) : 0L;
             }
         }
     }
@@ -454,28 +565,15 @@ public final class OutboxStore extends SQLiteOpenHelper {
         int effectiveLimit = Math.max(1, limit);
         synchronized (writeLock) {
             long lastSeq = getSinkCursor(sinkId);
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery(
+            List<EventRow> rows = new ArrayList<EventRow>();
+            try (Cursor c = getReadableDatabase().rawQuery(
                     "SELECT seq, id, day_key, ts_ms, kind, pkg, tag, payload_json, drive_line "
                             + "FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?",
-                    new String[]{String.valueOf(lastSeq), String.valueOf(effectiveLimit)});
-            List<EventRow> rows = new ArrayList<EventRow>();
-            try {
+                    new String[]{String.valueOf(lastSeq), String.valueOf(effectiveLimit)})) {
                 while (c.moveToNext()) {
-                    rows.add(new EventRow(
-                            c.getLong(0),
-                            c.getString(1),
-                            c.getString(2),
-                            c.getLong(3),
-                            c.getString(4),
-                            c.getString(5),
-                            c.getString(6),
-                            c.getString(7),
-                            c.getString(8)
-                    ));
+                    rows.add(new EventRow(c.getLong(0), c.getString(1), c.getString(2), c.getLong(3),
+                            c.getString(4), c.getString(5), c.getString(6), c.getString(7), c.getString(8)));
                 }
-            } finally {
-                c.close();
             }
             return rows;
         }
@@ -486,14 +584,12 @@ public final class OutboxStore extends SQLiteOpenHelper {
             return;
         }
         synchronized (writeLock) {
-            SQLiteDatabase db = getWritableDatabase();
-            long cur = getSinkCursor(sinkId);
-            long next = Math.max(cur, lastSeq);
+            long next = Math.max(getSinkCursor(sinkId), lastSeq);
             ContentValues cv = new ContentValues();
             cv.put("sink_id", sinkId);
             cv.put("last_seq", next);
             cv.put("updated_ms", System.currentTimeMillis());
-            db.insertWithOnConflict("sink_cursors", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+            getWritableDatabase().insertWithOnConflict("sink_cursors", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
         }
     }
 
@@ -501,13 +597,10 @@ public final class OutboxStore extends SQLiteOpenHelper {
         synchronized (writeLock) {
             SQLiteDatabase db = getWritableDatabase();
             long maxSeq = 0L;
-            Cursor c = db.rawQuery("SELECT COALESCE(MAX(seq), 0) FROM events", null);
-            try {
+            try (Cursor c = db.rawQuery("SELECT COALESCE(MAX(seq), 0) FROM events", null)) {
                 if (c.moveToFirst()) {
                     maxSeq = c.getLong(0);
                 }
-            } finally {
-                c.close();
             }
             ContentValues cv = new ContentValues();
             cv.put("sink_id", SINK_WEBHOOK);
@@ -522,46 +615,49 @@ public final class OutboxStore extends SQLiteOpenHelper {
             return null;
         }
         synchronized (writeLock) {
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery(
+            try (Cursor c = getReadableDatabase().rawQuery(
                     "SELECT day_key, file_id, created, synced_seq FROM day_files WHERE day_key = ?",
-                    new String[]{dayKey});
-            try {
+                    new String[]{dayKey})) {
                 if (c.moveToFirst()) {
-                    String cachedJsonl = readDayCacheFile(dayKey);
-                    return new DayFileRow(
-                            c.getString(0),
-                            c.getString(1),
-                            c.getInt(2),
-                            cachedJsonl,
-                            c.getLong(3)
-                    );
+                    return new DayFileRow(c.getString(0), c.getString(1), c.getInt(2),
+                            readDayCacheFile(dayKey), c.getLong(3));
                 }
                 return null;
-            } finally {
-                c.close();
             }
         }
     }
 
-    public void upsertDayFile(String dayKey, String fileId, int created, String cachedJsonl, long syncedSeq) {
+    private static ContentValues dayFileValues(String dayKey, String fileId, int created, long syncedSeq) {
+        ContentValues cv = new ContentValues();
+        cv.put("day_key", dayKey);
+        cv.put("file_id", fileId == null ? "" : fileId);
+        cv.put("created", created);
+        cv.put("cached_jsonl", "");
+        cv.put("synced_seq", syncedSeq);
+        return cv;
+    }
+
+    public void upsertDayFile(String dayKey, String fileId, int created, String cachedJsonl, long syncedSeq)
+            throws IOException {
         synchronized (writeLock) {
             writeDayCacheFile(dayKey, cachedJsonl == null ? "" : cachedJsonl);
-            SQLiteDatabase db = getWritableDatabase();
-            ContentValues cv = new ContentValues();
-            cv.put("day_key", dayKey);
-            cv.put("file_id", fileId == null ? "" : fileId);
-            cv.put("created", created);
-            cv.put("cached_jsonl", "");
-            cv.put("synced_seq", syncedSeq);
-            db.insertWithOnConflict("day_files", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+            getWritableDatabase().insertWithOnConflict(
+                    "day_files", null, dayFileValues(dayKey, fileId, created, syncedSeq),
+                    SQLiteDatabase.CONFLICT_REPLACE);
+        }
+    }
+
+    void updateDayFileSeq(String dayKey, String fileId, int created, long syncedSeq) {
+        synchronized (writeLock) {
+            getWritableDatabase().insertWithOnConflict(
+                    "day_files", null, dayFileValues(dayKey, fileId, created, syncedSeq),
+                    SQLiteDatabase.CONFLICT_REPLACE);
         }
     }
 
     public void resetDayFiles() {
         synchronized (writeLock) {
-            SQLiteDatabase db = getWritableDatabase();
-            db.delete("day_files", null, null);
+            getWritableDatabase().delete("day_files", null, null);
             deleteDayCacheFiles(null);
         }
     }
@@ -572,18 +668,15 @@ public final class OutboxStore extends SQLiteOpenHelper {
             SQLiteDatabase db = getWritableDatabase();
             db.beginTransaction();
             try {
-                Cursor c = db.rawQuery(
+                try (Cursor c = db.rawQuery(
                         "SELECT staging_path FROM audio_uploads WHERE state = ? AND staging_path IS NOT NULL",
-                        new String[]{String.valueOf(AUDIO_STATE_PENDING)});
-                try {
+                        new String[]{String.valueOf(AUDIO_STATE_PENDING)})) {
                     while (c.moveToNext()) {
                         String p = c.getString(0);
                         if (p != null && !p.isEmpty()) {
                             orphanStaging.add(p);
                         }
                     }
-                } finally {
-                    c.close();
                 }
                 db.delete("day_files", null, null);
                 ContentValues cv = new ContentValues();
@@ -607,19 +700,19 @@ public final class OutboxStore extends SQLiteOpenHelper {
                     f.delete();
                 }
             } catch (Exception ignored) {
-                // Best-effort cleanup of orphaned staging blob.
+                // Best-effort cleanup.
             }
         }
     }
 
     public void resetFailedAudioUploads() {
         synchronized (writeLock) {
-            SQLiteDatabase db = getWritableDatabase();
             ContentValues cv = new ContentValues();
             cv.put("state", AUDIO_STATE_PENDING);
             cv.put("attempts", 0);
             cv.put("next_try_ms", 0L);
-            db.update("audio_uploads", cv, "state = ?", new String[]{String.valueOf(AUDIO_STATE_FAILED)});
+            getWritableDatabase().update("audio_uploads", cv, "state = ?",
+                    new String[]{String.valueOf(AUDIO_STATE_FAILED)});
         }
     }
 
@@ -636,7 +729,8 @@ public final class OutboxStore extends SQLiteOpenHelper {
             return null;
         }
         try (FileInputStream fis = new FileInputStream(file);
-             ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.min(Math.max(file.length(), 0L), 65536L))) {
+             ByteArrayOutputStream out = new ByteArrayOutputStream(
+                     (int) Math.min(Math.max(file.length(), 0L), 65536L))) {
             byte[] buf = new byte[8192];
             int r;
             while ((r = fis.read(buf)) >= 0) {
@@ -650,19 +744,18 @@ public final class OutboxStore extends SQLiteOpenHelper {
         }
     }
 
-    private void writeDayCacheFile(String dayKey, String content) {
+    private void writeDayCacheFile(String dayKey, String content) throws IOException {
         if (!isValidDayKey(dayKey)) {
-            return;
+            throw new IOException("Invalid dayKey: " + dayKey);
         }
         if (!dayCacheDir.exists() && !dayCacheDir.mkdirs()) {
-            return;
+            throw new IOException("Failed to create day_cache directory");
         }
         File tmp = new File(dayCacheDir, dayKey + ".jsonl.tmp");
         File target = new File(dayCacheDir, dayKey + ".jsonl");
-        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
         try {
             try (FileOutputStream fos = new FileOutputStream(tmp, false)) {
-                fos.write(bytes);
+                fos.write(content.getBytes(StandardCharsets.UTF_8));
                 fos.getFD().sync();
             }
             if (!tmp.renameTo(target)) {
@@ -670,13 +763,17 @@ public final class OutboxStore extends SQLiteOpenHelper {
                     target.delete();
                 }
                 if (!tmp.renameTo(target)) {
-                    tmp.delete();
+                    throw new IOException("Failed to rename day cache file: " + target.getName());
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException e) {
             if (tmp.exists()) {
                 tmp.delete();
             }
+            if (target.exists()) {
+                target.delete();
+            }
+            throw e;
         }
     }
 
@@ -717,8 +814,7 @@ public final class OutboxStore extends SQLiteOpenHelper {
                     cv.put("mtime_ms", item.mtimeMs);
                     cv.put("month", item.month);
                     cv.put("state", AUDIO_STATE_PENDING);
-                    long r = db.insertWithOnConflict("audio_uploads", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
-                    if (r != -1L) {
+                    if (db.insertWithOnConflict("audio_uploads", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L) {
                         added++;
                     }
                 }
@@ -732,34 +828,29 @@ public final class OutboxStore extends SQLiteOpenHelper {
 
     public AudioUploadRow nextAudioUpload(long nowMs) {
         synchronized (writeLock) {
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery(
+            try (Cursor c = getReadableDatabase().rawQuery(
                     "SELECT doc_uri, rel_path, size, mtime_ms, month, state, file_id, session_uri, "
                             + "staging_path, enc_size, attempts, next_try_ms, done_ms "
-                            + "FROM audio_uploads WHERE state = ? AND next_try_ms <= ? "
-                            + "ORDER BY mtime_ms ASC LIMIT 1",
-                    new String[]{String.valueOf(AUDIO_STATE_PENDING), String.valueOf(nowMs)});
-            try {
-                if (c.moveToFirst()) {
-                    AudioUploadRow row = new AudioUploadRow();
-                    row.docUri = c.getString(0);
-                    row.relPath = c.getString(1);
-                    row.size = c.getLong(2);
-                    row.mtimeMs = c.getLong(3);
-                    row.month = c.getString(4);
-                    row.state = c.getInt(5);
-                    row.fileId = c.getString(6);
-                    row.sessionUri = c.getString(7);
-                    row.stagingPath = c.getString(8);
-                    row.encSize = c.getLong(9);
-                    row.attempts = c.getInt(10);
-                    row.nextTryMs = c.getLong(11);
-                    row.doneMs = c.getLong(12);
-                    return row;
+                            + "FROM audio_uploads WHERE state = ? AND next_try_ms <= ? ORDER BY mtime_ms ASC LIMIT 1",
+                    new String[]{String.valueOf(AUDIO_STATE_PENDING), String.valueOf(nowMs)})) {
+                if (!c.moveToFirst()) {
+                    return null;
                 }
-                return null;
-            } finally {
-                c.close();
+                AudioUploadRow row = new AudioUploadRow();
+                row.docUri = c.getString(0);
+                row.relPath = c.getString(1);
+                row.size = c.getLong(2);
+                row.mtimeMs = c.getLong(3);
+                row.month = c.getString(4);
+                row.state = c.getInt(5);
+                row.fileId = c.getString(6);
+                row.sessionUri = c.getString(7);
+                row.stagingPath = c.getString(8);
+                row.encSize = c.getLong(9);
+                row.attempts = c.getInt(10);
+                row.nextTryMs = c.getLong(11);
+                row.doneMs = c.getLong(12);
+                return row;
             }
         }
     }
@@ -769,7 +860,6 @@ public final class OutboxStore extends SQLiteOpenHelper {
             return;
         }
         synchronized (writeLock) {
-            SQLiteDatabase db = getWritableDatabase();
             ContentValues cv = new ContentValues();
             cv.put("size", row.size);
             cv.put("mtime_ms", row.mtimeMs);
@@ -781,66 +871,55 @@ public final class OutboxStore extends SQLiteOpenHelper {
             cv.put("attempts", row.attempts);
             cv.put("next_try_ms", row.nextTryMs);
             cv.put("done_ms", row.doneMs);
-            db.update("audio_uploads", cv, "doc_uri = ?", new String[]{row.docUri});
+            getWritableDatabase().update("audio_uploads", cv, "doc_uri = ?", new String[]{row.docUri});
         }
     }
 
     public long nextPendingAudioTimeMs() {
         synchronized (writeLock) {
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery(
+            try (Cursor c = getReadableDatabase().rawQuery(
                     "SELECT MIN(next_try_ms) FROM audio_uploads WHERE state = ?",
-                    new String[]{String.valueOf(AUDIO_STATE_PENDING)});
-            try {
-                if (c.moveToFirst() && !c.isNull(0)) {
-                    return c.getLong(0);
-                }
-                return -1L;
-            } finally {
-                c.close();
+                    new String[]{String.valueOf(AUDIO_STATE_PENDING)})) {
+                return (c.moveToFirst() && !c.isNull(0)) ? c.getLong(0) : -1L;
             }
         }
     }
 
     public void upsertUnclassifiedGroup(
-            String groupKey,
-            String pkg,
-            String app,
-            String channelId,
-            String sender,
-            String sampleTitle,
-            String sampleBody,
-            long seenMs) {
+            String groupKey, String pkg, String app, String channelId,
+            String sender, String sampleTitle, String sampleBody, long seenMs) {
         if (groupKey == null || groupKey.isEmpty()) {
             return;
         }
+        String normKey = normalizeStoredGroupKey(groupKey);
         long cutoff = seenMs - EventRules.UNCLASSIFIED_TTL_MS;
-        String safePkg = EventRules.safe(pkg);
+        boolean mask = Config.maskSensitive(appContext);
+        String safePkg = EventRules.sanitizeKeyPart(EventRules.safe(pkg));
         String safeApp = EventRules.clip(EventRules.safe(app), EventRules.MAX_FIELD_CHARS);
-        String safeChan = EventRules.clip(EventRules.safe(channelId), EventRules.MAX_FIELD_CHARS);
-        String safeSender = EventRules.clip(Masker.maskText(EventRules.safe(sender)), EventRules.MAX_FIELD_CHARS);
-        String safeTitle = EventRules.clip(Masker.maskText(EventRules.safe(sampleTitle)), EventRules.MAX_FIELD_CHARS);
+        String safeChan = EventRules.clip(EventRules.sanitizeKeyPart(EventRules.safe(channelId)), EventRules.MAX_FIELD_CHARS);
+        String rawSender = EventRules.safe(sender);
+        String rawTitle = EventRules.safe(sampleTitle);
+        String rawBody = EventRules.safe(sampleBody);
+        String safeSender = EventRules.clip(mask ? Masker.maskText(rawSender) : rawSender, EventRules.MAX_FIELD_CHARS);
+        String safeTitle = EventRules.clip(mask ? Masker.maskText(rawTitle) : rawTitle, EventRules.MAX_FIELD_CHARS);
         String safeBody = EventRules.clip(
-                Masker.maskBodyWithContext("unclassified", EventRules.safe(sampleTitle), EventRules.safe(sampleBody)),
-                300);
+                mask ? Masker.maskBodyWithContext("unclassified", rawTitle, rawBody) : rawBody, 300);
         synchronized (writeLock) {
             SQLiteDatabase db = getWritableDatabase();
             db.beginTransaction();
             try {
-                SQLiteStatement upd = db.compileStatement(
-                        "UPDATE unclassified_groups "
-                                + "SET app = ?, sample_title = ?, sample_body = ?, count = count + 1, last_seen_ms = ? "
-                                + "WHERE group_key = ?");
-                try {
+                try (SQLiteStatement upd = db.compileStatement(
+                        "UPDATE unclassified_groups SET app = ?, sender = ?, sample_title = ?, sample_body = ?, "
+                                + "count = count + 1, last_seen_ms = ? WHERE group_key = ?")) {
                     upd.bindString(1, safeApp);
-                    upd.bindString(2, safeTitle);
-                    upd.bindString(3, safeBody);
-                    upd.bindLong(4, seenMs);
-                    upd.bindString(5, groupKey);
-                    int updated = upd.executeUpdateDelete();
-                    if (updated == 0) {
+                    upd.bindString(2, safeSender);
+                    upd.bindString(3, safeTitle);
+                    upd.bindString(4, safeBody);
+                    upd.bindLong(5, seenMs);
+                    upd.bindString(6, normKey);
+                    if (upd.executeUpdateDelete() == 0) {
                         ContentValues cv = new ContentValues();
-                        cv.put("group_key", groupKey);
+                        cv.put("group_key", normKey);
                         cv.put("pkg", safePkg);
                         cv.put("app", safeApp);
                         cv.put("channel_id", safeChan);
@@ -849,16 +928,12 @@ public final class OutboxStore extends SQLiteOpenHelper {
                         cv.put("sample_body", safeBody);
                         cv.put("count", 1);
                         cv.put("last_seen_ms", seenMs);
-                        db.insertWithOnConflict(
-                                "unclassified_groups", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
+                        db.insertWithOnConflict("unclassified_groups", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
                     }
-                } finally {
-                    upd.close();
                 }
                 db.delete("unclassified_groups", "last_seen_ms < ?", new String[]{String.valueOf(cutoff)});
-                db.execSQL(
-                        "DELETE FROM unclassified_groups WHERE group_key NOT IN ("
-                                + "SELECT group_key FROM unclassified_groups ORDER BY last_seen_ms DESC LIMIT ?)",
+                db.execSQL("DELETE FROM unclassified_groups WHERE group_key NOT IN ("
+                        + "SELECT group_key FROM unclassified_groups ORDER BY last_seen_ms DESC LIMIT ?)",
                         new Object[]{Integer.valueOf(EventRules.UNCLASSIFIED_MAX_GROUPS)});
                 db.setTransactionSuccessful();
             } finally {
@@ -867,56 +942,44 @@ public final class OutboxStore extends SQLiteOpenHelper {
         }
     }
 
+    private boolean isStructurallyUnclassified(String groupKey, String pkg, String channelId, String sender) {
+        String[] parts = splitGroupKey(groupKey);
+        String effPkg = (pkg == null || pkg.isEmpty()) ? parts[0] : pkg;
+        String effChan = (channelId == null || channelId.isEmpty()) ? parts[1] : channelId;
+        String effSender = parts[2].isEmpty() ? EventRules.safe(sender) : parts[2];
+        return "unclassified".equals(EventRules.resolveTag(effPkg, effChan, effSender, "", "", "", tagOverrides));
+    }
+
     public List<UnclassifiedGroupRow> listUnclassifiedGroups() {
         ensureOverridesLoaded();
         long cutoff = System.currentTimeMillis() - EventRules.UNCLASSIFIED_TTL_MS;
         synchronized (writeLock) {
             SQLiteDatabase rdb = getReadableDatabase();
-            boolean hasExpired = false;
-            Cursor exp = rdb.rawQuery(
-                    "SELECT 1 FROM unclassified_groups WHERE last_seen_ms < ? LIMIT 1",
-                    new String[]{String.valueOf(cutoff)});
-            try {
+            boolean hasExpired;
+            try (Cursor exp = rdb.rawQuery("SELECT 1 FROM unclassified_groups WHERE last_seen_ms < ? LIMIT 1",
+                    new String[]{String.valueOf(cutoff)})) {
                 hasExpired = exp.moveToFirst();
-            } finally {
-                exp.close();
             }
             if (hasExpired) {
-                getWritableDatabase().delete(
-                        "unclassified_groups",
-                        "last_seen_ms < ?",
+                getWritableDatabase().delete("unclassified_groups", "last_seen_ms < ?",
                         new String[]{String.valueOf(cutoff)});
             }
-            Cursor c = rdb.rawQuery(
-                    "SELECT group_key, pkg, app, channel_id, sender, sample_title, sample_body, count, last_seen_ms "
-                            + "FROM unclassified_groups ORDER BY last_seen_ms DESC LIMIT ?",
-                    new String[]{String.valueOf(EventRules.UNCLASSIFIED_MAX_GROUPS)});
             List<UnclassifiedGroupRow> list = new ArrayList<UnclassifiedGroupRow>();
             List<String> staleKeys = new ArrayList<String>();
-            try {
+            try (Cursor c = rdb.rawQuery(
+                    "SELECT group_key, pkg, app, channel_id, sender, sample_title, sample_body, count, last_seen_ms "
+                            + "FROM unclassified_groups ORDER BY last_seen_ms DESC LIMIT ?",
+                    new String[]{String.valueOf(EventRules.UNCLASSIFIED_MAX_GROUPS)})) {
                 while (c.moveToNext()) {
                     UnclassifiedGroupRow row = new UnclassifiedGroupRow(
-                            c.getString(0),
-                            c.getString(1),
-                            c.getString(2),
-                            c.getString(3),
-                            c.getString(4),
-                            c.getString(5),
-                            c.getString(6),
-                            c.getInt(7),
-                            c.getLong(8)
-                    );
-                    // Prune rows resolved purely by structural rules (overrides, known packages, channel hints).
-                    String structuralTag = EventRules.resolveTag(
-                            row.pkg, row.channelId, row.sender, "", "", "", tagOverrides);
-                    if (!"unclassified".equals(structuralTag)) {
+                            c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+                            c.getString(4), c.getString(5), c.getString(6), c.getInt(7), c.getLong(8));
+                    if (!isStructurallyUnclassified(row.groupKey, row.pkg, row.channelId, row.sender)) {
                         staleKeys.add(row.groupKey);
                     } else {
                         list.add(row);
                     }
                 }
-            } finally {
-                c.close();
             }
             if (!staleKeys.isEmpty()) {
                 SQLiteDatabase wdb = getWritableDatabase();
@@ -935,79 +998,53 @@ public final class OutboxStore extends SQLiteOpenHelper {
     }
 
     public void assignTagOverride(
-            Context c,
-            String groupKey,
-            String tag,
-            String pkg,
-            String app,
-            String channelId,
-            String sender,
-            String sampleTitle,
-            String sampleBody) {
-        assignTagOverride(
-                c,
-                groupKey,
-                tag,
-                pkg,
-                app,
-                channelId,
-                sender,
-                sampleTitle,
-                sampleBody,
-                groupKey != null && groupKey.endsWith("|*"));
-    }
-
-    public void assignTagOverride(
-            Context c,
-            String groupKey,
-            String tag,
-            String pkg,
-            String app,
-            String channelId,
-            String sender,
-            String sampleTitle,
-            String sampleBody,
-            boolean isWildcard) {
+            Context c, String groupKey, String tag, String pkg, String app,
+            String channelId, String sender, String sampleTitle, String sampleBody, boolean isWildcard) {
         if (groupKey == null || groupKey.isEmpty() || tag == null || tag.trim().isEmpty()) {
             return;
         }
         ensureOverridesLoaded();
+        String normKey = normalizeStoredGroupKey(groupKey);
         String cleanTag = tag.trim();
         long now = System.currentTimeMillis();
 
-        // Update O(1) lookup map immediately before DB/enqueue.
-        tagOverrides.put(groupKey, cleanTag);
-
         synchronized (writeLock) {
             SQLiteDatabase db = getWritableDatabase();
+            boolean committed = false;
             db.beginTransaction();
             try {
                 ContentValues cv = new ContentValues();
-                cv.put("group_key", groupKey);
+                cv.put("group_key", normKey);
                 cv.put("tag", cleanTag);
                 cv.put("updated_ms", now);
+                cv.put("source", SOURCE_LOCAL);
+                cv.put("deleted", 0);
                 db.insertWithOnConflict("tag_overrides", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
                 if (isWildcard) {
-                    db.delete(
-                            "unclassified_groups",
-                            "pkg = ? AND channel_id = ?",
-                            new String[]{EventRules.safe(pkg), EventRules.safe(channelId)});
+                    db.delete("unclassified_groups", "pkg = ? AND channel_id = ?",
+                            new String[]{EventRules.sanitizeKeyPart(EventRules.safe(pkg)),
+                                    EventRules.sanitizeKeyPart(EventRules.safe(channelId))});
                 } else {
-                    db.delete("unclassified_groups", "group_key = ?", new String[]{groupKey});
+                    db.delete("unclassified_groups", "group_key = ?", new String[]{normKey});
                 }
                 db.setTransactionSuccessful();
+                committed = true;
             } finally {
                 db.endTransaction();
+            }
+            if (committed) {
+                tagOverrides.put(normKey, cleanTag);
             }
         }
 
         boolean mask = Config.maskSensitive(c);
+        boolean isPkgWildcard = normKey.endsWith("|*|*");
         String rawSender = isWildcard ? "*" : EventRules.safe(sender);
         String fbSender = isWildcard ? "*" : (mask ? Masker.maskText(rawSender) : rawSender);
         String fbGroupKey = mask
-                ? (isWildcard ? EventRules.channelWildcardKey(pkg, channelId)
-                        : EventRules.groupKey(pkg, channelId, fbSender))
-                : groupKey;
+                ? (isPkgWildcard ? EventRules.pkgWildcardKey(pkg)
+                        : EventRules.normalizedGroupKey(pkg, channelId, fbSender))
+                : normKey;
         String fbTitle = mask ? Masker.maskText(EventRules.safe(sampleTitle)) : EventRules.safe(sampleTitle);
         String fbBody = mask
                 ? Masker.maskBodyWithContext(cleanTag, sampleTitle, EventRules.safe(sampleBody))
@@ -1025,22 +1062,8 @@ public final class OutboxStore extends SQLiteOpenHelper {
         Map<String, Object> extra = new LinkedHashMap<String, Object>();
         extra.put("feedback", feedback);
 
-        String canonical = EventRules.canonicalIdentityTagFeedback(pkg, channelId, rawSender, now, cleanTag);
-        enqueueBuiltEvent(
-                c,
-                now,
-                "tag_feedback",
-                pkg,
-                app,
-                channelId,
-                "",
-                "",
-                fbSender,
-                fbTitle,
-                fbBody,
-                cleanTag,
-                canonical,
-                extra);
+        enqueueBuiltEvent(c, now, "tag_feedback", pkg, app, channelId, "", "", fbSender, fbTitle, fbBody,
+                cleanTag, EventRules.canonicalIdentityTagFeedback(pkg, channelId, rawSender, now, cleanTag), extra);
     }
 
     public void purge(String currentDayKey, List<String> activeSinkIds) {
@@ -1048,36 +1071,31 @@ public final class OutboxStore extends SQLiteOpenHelper {
                 || activeSinkIds == null || activeSinkIds.isEmpty()) {
             return;
         }
+        long dedupCutoff = System.currentTimeMillis() - DEDUP_RETENTION_MS;
         synchronized (writeLock) {
             long minSeq = Long.MAX_VALUE;
             for (String sinkId : activeSinkIds) {
-                long seq = getSinkCursor(sinkId);
-                if (seq < minSeq) {
-                    minSeq = seq;
-                }
+                minSeq = Math.min(minSeq, getSinkCursor(sinkId));
             }
             if (minSeq == Long.MAX_VALUE) {
                 return;
             }
             SQLiteDatabase db = getWritableDatabase();
-            db.beginTransaction();
             Set<String> keepDayKeys = new HashSet<String>();
+            db.beginTransaction();
             try {
-                db.delete("events", "seq <= ? AND day_key <> ?",
-                        new String[]{String.valueOf(minSeq), currentDayKey});
+                db.delete("events", "seq <= ? AND day_key <> ?", new String[]{String.valueOf(minSeq), currentDayKey});
+                db.delete("dedup_ids", "seen_ms < ?", new String[]{String.valueOf(dedupCutoff)});
                 db.delete("day_files",
                         "day_key <> ? AND day_key NOT IN (SELECT DISTINCT day_key FROM events)",
                         new String[]{currentDayKey});
-                Cursor c = db.rawQuery("SELECT day_key FROM day_files", null);
-                try {
+                try (Cursor c = db.rawQuery("SELECT day_key FROM day_files", null)) {
                     while (c.moveToNext()) {
                         String dk = c.getString(0);
                         if (isValidDayKey(dk)) {
                             keepDayKeys.add(dk);
                         }
                     }
-                } finally {
-                    c.close();
                 }
                 db.setTransactionSuccessful();
             } finally {
@@ -1090,61 +1108,60 @@ public final class OutboxStore extends SQLiteOpenHelper {
         }
     }
 
+    private int queryInt(String sql, String[] args) {
+        try (Cursor c = getReadableDatabase().rawQuery(sql, args)) {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        }
+    }
+
     public int pendingEventsCount(String sinkId) {
         synchronized (writeLock) {
-            long cursor = getSinkCursor(sinkId);
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery(
-                    "SELECT COUNT(*) FROM events WHERE seq > ?",
-                    new String[]{String.valueOf(cursor)});
-            try {
-                return c.moveToFirst() ? c.getInt(0) : 0;
-            } finally {
-                c.close();
-            }
+            return queryInt("SELECT COUNT(*) FROM events WHERE seq > ?",
+                    new String[]{String.valueOf(getSinkCursor(sinkId))});
         }
     }
 
     public int pendingAudioCount() {
         synchronized (writeLock) {
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery(
-                    "SELECT COUNT(*) FROM audio_uploads WHERE state = ?",
+            return queryInt("SELECT COUNT(*) FROM audio_uploads WHERE state = ?",
                     new String[]{String.valueOf(AUDIO_STATE_PENDING)});
-            try {
-                return c.moveToFirst() ? c.getInt(0) : 0;
-            } finally {
-                c.close();
-            }
+        }
+    }
+
+    public int failedAudioCount() {
+        synchronized (writeLock) {
+            return queryInt("SELECT COUNT(*) FROM audio_uploads WHERE state = ?",
+                    new String[]{String.valueOf(AUDIO_STATE_FAILED)});
         }
     }
 
     public int unclassifiedCount() {
+        ensureOverridesLoaded();
         long cutoff = System.currentTimeMillis() - EventRules.UNCLASSIFIED_TTL_MS;
         synchronized (writeLock) {
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery(
-                    "SELECT COUNT(*) FROM unclassified_groups WHERE last_seen_ms >= ?",
-                    new String[]{String.valueOf(cutoff)});
-            try {
-                return c.moveToFirst() ? c.getInt(0) : 0;
-            } finally {
-                c.close();
+            int count = 0;
+            try (Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT group_key, pkg, channel_id, sender FROM unclassified_groups "
+                            + "WHERE last_seen_ms >= ? ORDER BY last_seen_ms DESC LIMIT ?",
+                    new String[]{String.valueOf(cutoff), String.valueOf(EventRules.UNCLASSIFIED_MAX_GROUPS)})) {
+                while (c.moveToNext()) {
+                    if (isStructurallyUnclassified(c.getString(0), c.getString(1), c.getString(2), c.getString(3))) {
+                        count++;
+                    }
+                }
             }
+            return count;
         }
     }
 
     public Set<String> seenPackages() {
         Set<String> pkgs = new LinkedHashSet<String>();
         synchronized (writeLock) {
-            SQLiteDatabase db = getReadableDatabase();
-            Cursor c = db.rawQuery("SELECT DISTINCT pkg FROM events WHERE pkg <> '' ORDER BY pkg ASC", null);
-            try {
+            try (Cursor c = getReadableDatabase().rawQuery(
+                    "SELECT DISTINCT pkg FROM events WHERE pkg <> '' ORDER BY pkg ASC", null)) {
                 while (c.moveToNext()) {
                     pkgs.add(c.getString(0));
                 }
-            } finally {
-                c.close();
             }
         }
         return pkgs;

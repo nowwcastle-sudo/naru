@@ -1,0 +1,35 @@
+{
+  "contract_version": 1,
+  "key_prefix": "naru1_",
+  "blob_magic": "NARUENC1",
+  "blob_chunk_size": 65536,
+  "gcm_tag_bytes": 16,
+  "max_body_chars": 4000,
+  "max_field_chars": 200,
+  "aad_prefix": "naru:v1:",
+  "phone_overrides_id": "phone_overrides",
+  "phone_overrides_max_entries": 500,
+  "phone_overrides_max_bytes": 65536,
+  "kit_version": 2,
+  "db_version": 2,
+  "year_2000_ms": 946684800000,
+  "year_2100_ms": 4102444800000,
+  "default_tags": [
+    "otp",
+    "payment",
+    "delivery",
+    "chat",
+    "promo",
+    "system",
+    "ignore"
+  ],
+  "protected_ignore_packages": [
+    "com.samsung.android.messaging",
+    "com.google.android.apps.messaging",
+    "com.android.mms",
+    "com.android.phone",
+    "com.android.server.telecom"
+  ],
+  "tag_regex": "^[a-z0-9_-]{1,32}$",
+  "key_fingerprint_label": "naru:kfp:v1"
+}

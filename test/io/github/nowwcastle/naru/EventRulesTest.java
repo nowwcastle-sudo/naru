@@ -1,5 +1,10 @@
 package io.github.nowwcastle.naru;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -14,10 +19,11 @@ import java.util.Map;
  */
 public final class EventRulesTest {
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException {
         testConstants();
         testGroupKeyAndTagResolution();
         testTwoTierOverridesAndSevenTagClassifier();
+        testThreeTierOverridesNormalizationAndProtectedPackages();
         testKnownPackagesAndExpandedHints();
         testMessageExtractionAndDedup();
         testShouldDrop();
@@ -26,6 +32,7 @@ public final class EventRulesTest {
         testRetryDelayAndRetryAfter();
         testCanonicalIdentities();
         testDriveRulesHelpers();
+        testAnonymizedCorpus();
         System.out.println("EventRulesTest: ALL PASSED");
     }
 
@@ -143,6 +150,43 @@ public final class EventRulesTest {
                 "com.shop", "ads_promo", "Shop", null, "Weekly", "Check this out", null));
         assert "promo".equals(EventRules.resolveTag(
                 "com.shop", "ad", "Shop", null, "Weekly", "Check this out", null));
+    }
+
+    private static void testThreeTierOverridesNormalizationAndProtectedPackages() {
+        assert "a_b".equals(EventRules.sanitizeKeyPart("  a|b  "));
+        assert "".equals(EventRules.sanitizeKeyPart(null));
+        assert "com.app|ch_1|Alice_Bob".equals(EventRules.normalizedGroupKey(" com.app ", "ch|1", "Alice|Bob"));
+        assert "com.app|*|*".equals(EventRules.pkgWildcardKey(" com.app "));
+        assert "com.app_x|*|*".equals(EventRules.pkgWildcardKey("com.app|x"));
+
+        Map<String, String> overrides = new HashMap<String, String>();
+        overrides.put(EventRules.pkgWildcardKey("com.shop.app"), "delivery");
+        overrides.put(EventRules.channelWildcardKey("com.shop.app", "promo_ch"), "promo");
+        overrides.put(EventRules.normalizedGroupKey("com.shop.app", "promo_ch", "VIP"), "important");
+
+        assert "important".equals(EventRules.resolveTag(
+                "com.shop.app", "promo_ch", "VIP", "msg", "t", "b", overrides));
+        assert "promo".equals(EventRules.resolveTag(
+                "com.shop.app", "promo_ch", "Other", "msg", "t", "b", overrides));
+        assert "delivery".equals(EventRules.resolveTag(
+                "com.shop.app", "other_ch", "Anyone", "msg", "t", "b", overrides));
+        assert "delivery".equals(EventRules.resolveTag(
+                EventRules.normalizedGroupKey("com.shop.app", "other_ch", "Anyone"), "msg", "t", "b", overrides));
+
+        // Protected ignore packages (case-insensitive)
+        assert EventRules.isProtectedIgnorePackage("com.samsung.android.messaging");
+        assert EventRules.isProtectedIgnorePackage("COM.GOOGLE.ANDROID.APPS.MESSAGING");
+        assert EventRules.isProtectedIgnorePackage(" com.android.mms ");
+        assert EventRules.isProtectedIgnorePackage("com.android.phone");
+        assert EventRules.isProtectedIgnorePackage("com.android.server.telecom");
+        assert !EventRules.isProtectedIgnorePackage("com.example.shop");
+        assert !EventRules.isProtectedIgnorePackage(null);
+        assert !EventRules.isProtectedIgnorePackage("");
+
+        // Empty pkg must not match "|*|*" wildcard
+        Map<String, String> badWild = new HashMap<String, String>();
+        badWild.put("|*|*", "ignore");
+        assert "unclassified".equals(EventRules.resolveTag("", "sms", "010-1234-5678", "msg", "t", "hi", badWild));
     }
 
     private static void testKnownPackagesAndExpandedHints() {
@@ -325,7 +369,6 @@ public final class EventRulesTest {
                 EventRules.canonicalIdentityAudio("content://a", 512L, 300L));
         assert "tag_feedback|pkg|ch|Alice|400|payment".equals(
                 EventRules.canonicalIdentityTagFeedback("pkg", "ch", "Alice", 400L, "payment"));
-        assert "a|b||1".equals(EventRules.canonicalIdentity("a", "b", null, Long.valueOf(1L)));
     }
 
     private static void testDriveRulesHelpers() {
@@ -341,7 +384,7 @@ public final class EventRulesTest {
         assert DriveRules.receivedBytes("bytes=0-262143") == 262144L;
         assert DriveRules.receivedBytes("bytes=0-99999999999999999999999999") == 0L;
         assert DriveRules.receivedBytes(null) == 0L;
-        assert "bytes 262144-524287/524288".equals(DriveRules.contentRange(262144L, 524288L));
+        assert "bytes 262144-524287/524288".equals(DriveRules.contentRange(262144L, 262144L, 524288L));
         assert DriveRules.eventDelayMs(1000L, 0L, 1) == 45_000L;
         assert DriveRules.eventDelayMs(1000L, 0L, 50) == 0L;
 
@@ -369,5 +412,69 @@ public final class EventRulesTest {
         assert expectedMerged.equals(merged) : "Unexpected merged JSONL: " + merged;
         assert DriveRules.extractJsonlIds(merged).size() == 4;
         assert DriveRules.extractJsonlIds(merged).containsAll(Arrays.asList("e1", "e2", "e3", "e4"));
+    }
+
+    private static void testAnonymizedCorpus() throws IOException {
+        Path corpusPath = Paths.get("tests", "fixtures", "anonymized_corpus.jsonl");
+        if (!Files.exists(corpusPath)) {
+            corpusPath = Paths.get("D:", "naru", "tests", "fixtures", "anonymized_corpus.jsonl");
+        }
+        assert Files.exists(corpusPath) : "Missing fixture: " + corpusPath;
+
+        List<String> lines = Files.readAllLines(corpusPath, StandardCharsets.UTF_8);
+        int total = 0;
+        int unclassified = 0;
+        int otpExpected = 0;
+        int otpHit = 0;
+
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            total++;
+            Map<String, Object> row = MiniJson.parseObject(trimmed);
+            String id = MiniJson.str(row, "id", "?");
+            String pkg = MiniJson.str(row, "pkg", "");
+            String ch = MiniJson.str(row, "channel_id", "");
+            String cat = MiniJson.str(row, "category", "");
+            String sender = MiniJson.str(row, "sender", "");
+            String title = MiniJson.str(row, "title", "");
+            String body = MiniJson.str(row, "body", "");
+            String expectedTag = MiniJson.str(row, "expected_tag", "");
+
+            String gotTag = EventRules.resolveTag(pkg, ch, sender, cat, title, body, null);
+            if ("unclassified".equals(gotTag)) {
+                unclassified++;
+            }
+            if ("otp".equals(expectedTag)) {
+                otpExpected++;
+                if ("otp".equals(gotTag)) {
+                    otpHit++;
+                }
+            }
+
+            String masked = Masker.maskBodyWithContext(gotTag, title, body);
+            List<Object> mustPreserve = MiniJson.list(row, "must_preserve");
+            if (mustPreserve != null) {
+                for (Object item : mustPreserve) {
+                    String s = String.valueOf(item);
+                    assert masked.contains(s) : id + " must_preserve missing '" + s + "' in: " + masked;
+                }
+            }
+            List<Object> mustMask = MiniJson.list(row, "must_mask");
+            if (mustMask != null) {
+                for (Object item : mustMask) {
+                    String s = String.valueOf(item);
+                    assert !masked.contains(s) : id + " must_mask leaked '" + s + "' in: " + masked;
+                }
+            }
+        }
+
+        assert total > 0 && otpExpected > 0 : "Corpus must not be empty";
+        double otpRecall = ((double) otpHit) / otpExpected;
+        double unclassifiedRate = ((double) unclassified) / total;
+        assert otpRecall == 1.0 : "otp_recall=" + otpRecall;
+        assert unclassifiedRate <= 0.12 : "unclassified_rate=" + unclassifiedRate;
     }
 }

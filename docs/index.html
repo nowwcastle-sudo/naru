@@ -1560,6 +1560,12 @@
       gap: 14px;
       margin-bottom: 16px;
     }
+    .step-card {
+      display: flex;
+    }
+    .step-card > .bezel-core {
+      flex: 1;
+    }
     .step-num {
       display: inline-block;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -1685,6 +1691,40 @@
     }
 
     /* Responsive */
+    @media (max-width: 1200px) {
+      .header-inner {
+        padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+        gap: 8px;
+      }
+      .brand {
+        gap: 8px;
+        font-size: 1rem;
+      }
+      .version-tag {
+        font-size: 0.8125rem;
+        padding: 4px 6px;
+      }
+      .nav-desktop {
+        gap: 2px;
+      }
+      .nav-desktop a {
+        padding-inline: 8px;
+        font-size: 0.875rem;
+      }
+      .header-utils {
+        gap: 6px;
+      }
+      .lang-full { display: none; }
+      .lang-short { display: inline; }
+      .theme-prefix { display: none; }
+      .lang-btn { padding: 6px 8px; }
+      .theme-btn { padding: 0 10px; }
+      .header-cta {
+        padding: 0 12px;
+        font-size: 0.875rem;
+      }
+    }
+
     @media (max-width: 1024px) {
       .nav-desktop { display: none; }
       .mobile-menu { display: block; }
@@ -1776,7 +1816,7 @@
           </svg>
         </span>
         <span>Naru</span>
-        <span class="version-tag mono">v2.1.1</span>
+        <span class="version-tag mono">v2.2.0</span>
       </a>
 
       <nav class="nav-desktop" id="nav-desktop" aria-label="주 메뉴">
@@ -1828,8 +1868,8 @@
         <div class="hero-copy">
           <p class="hero-eyebrow">
             <span class="led-square" aria-hidden="true"></span>
-            <span data-ko>Android 10+ 전용, 설치 약 226 KB</span>
-            <span data-en>Android 10+, ~226 KB app</span>
+            <span data-ko>Android 10+ 전용, 설치 약 273 KB</span>
+            <span data-en>Android 10+, ~273 KB app</span>
           </p>
           <h1 id="hero-heading">
             <span data-ko>알림과 문자를 <span class="nowrap">기기에서 잠가</span><br class="desk-br"> <span class="nowrap">내 클라우드로만</span> 건넵니다</span>
@@ -2027,14 +2067,14 @@
       </div>
     </section>
 
-    <!-- SECTION 02: REAL v2.1.1 APP SHOWCASE -->
+    <!-- SECTION 02: REAL APP SHOWCASE -->
     <section id="screens" class="band" aria-labelledby="screens-heading">
       <div class="container">
         <div class="section-head reveal">
           <div class="section-head-copy">
             <h2 id="screens-heading">
-              <span data-ko>실제 Naru v2.1.1 앱 화면</span>
-              <span data-en>Inside the real Naru v2.1.1 app</span>
+              <span data-ko>실제 Naru v2.2.0 앱 화면</span>
+              <span data-en>Inside the Naru v2.2.0 app</span>
             </h2>
             <p>
               <span data-ko>개인정보가 없는 초기화 기기에서 직접 촬영한 3개 화면입니다. 복잡하지 않고 필요한 제어만 깔끔하게 정리되어 있습니다.</span>
@@ -2072,7 +2112,7 @@
                     width="1080"
                     height="2280"
                     loading="lazy"
-                    alt="나루 v2.1.1 홈과 상태 화면"
+                    alt="나루 v2.2.0 홈과 상태 화면"
                   >
                   <button type="button" class="callout-pin" data-pin="0" aria-pressed="true">1</button>
                   <button type="button" class="callout-pin" data-pin="1" aria-pressed="false">2</button>
@@ -2080,8 +2120,8 @@
                 </div>
               </div>
               <p class="capture-note">
-                <span data-ko>초기화 기기 촬영본 (기기 언어에 따라 한/영 자동 전환)</span>
-                <span data-en>Captured on a clean Android device with zero personal data (auto-switches EN/KO by device language).</span>
+                <span data-ko>초기화 기기 촬영본 (기존 v2.1.1 기준, 기기 언어에 따라 한/영 자동 전환)</span>
+                <span data-en>Captured on a clean Android device (v2.1.1 baseline; auto-switches EN/KO by device language).</span>
               </p>
             </div>
 
@@ -2209,8 +2249,8 @@
               <span data-en>Pick the right download for your phone</span>
             </h2>
             <p>
-              <span data-ko>두 파일 모두 Android 10 이상에서 동작하며 용량은 약 226 KB입니다. 기기 저장소 전체 접근 권한을 요구하지 않습니다.</span>
-              <span data-en>Both builds run on Android 10+, weigh ~226 KB, and never ask for broad all-files storage access.</span>
+              <span data-ko>두 파일 모두 Android 10 이상에서 동작하며 용량은 약 273 KB입니다. 기기 저장소 전체 접근 권한을 요구하지 않습니다.</span>
+              <span data-en>Both builds run on Android 10+, weigh ~273 KB, and never ask for broad all-files storage access.</span>
             </p>
           </div>
           <span class="section-index"><span data-ko>설치 파일</span><span data-en>Downloads</span></span>
@@ -2223,15 +2263,15 @@
                 <h3><span data-ko>알림 전용 표준판</span><span data-en>Standard (Alerts)</span></h3>
                 <span class="spec-badge is-jade"><span data-ko>표준 설치</span><span data-en>PLAY READY</span></span>
               </div>
-              <p class="apk-summary mono">naru-core.apk · 226,154 B</p>
+              <p class="apk-summary mono">naru-core.apk · ~273 KB</p>
               <ul class="apk-points">
                 <li><span data-ko>앱 알림 수집과 선택형 녹음 백업 지원</span><span data-en>Collects app alerts plus optional recording backups</span></li>
                 <li><span data-ko>문자 수신 권한을 쓰지 않는 가장 가벼운 구성</span><span data-en>No SMS permission required</span></li>
                 <li><span data-ko>일반적인 사용 환경에 가장 먼저 권장</span><span data-en>Recommended default for most users</span></li>
               </ul>
-              <a class="btn btn-primary full-width" href="https://github.com/nowwcastle-sudo/naru/releases/download/v2.1.1/naru-core.apk" rel="noopener noreferrer">
-                <span data-ko>알림 전용 받기 (226 KB)</span>
-                <span data-en>Download Standard (226 KB)</span>
+              <a class="btn btn-primary full-width" href="https://github.com/nowwcastle-sudo/naru/releases/download/v2.2.0/naru-core.apk" rel="noopener noreferrer">
+                <span data-ko>알림 전용 받기 (~273 KB)</span>
+                <span data-en>Download Standard (~273 KB)</span>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 5v12"/><path d="M7 12l5 5 5-5"/><path d="M5 19h14"/>
                 </svg>
@@ -2245,15 +2285,15 @@
                 <h3><span data-ko>문자 포함 전체판</span><span data-en>Full (Alerts + SMS)</span></h3>
                 <span class="spec-badge is-amber"><span data-ko>직접 설치</span><span data-en>DIRECT APK</span></span>
               </div>
-              <p class="apk-summary mono">naru-full.apk · 226,156 B</p>
+              <p class="apk-summary mono">naru-full.apk · ~273 KB</p>
               <ul class="apk-points">
                 <li><span data-ko>앱 알림과 선택형 문자메시지 동시 기록</span><span data-en>Captures app alerts plus opt-in text messages</span></li>
                 <li><span data-ko>알림과 문자가 겹쳐 들어와도 중복 자동 제거</span><span data-en>Automatically removes duplicate notification mirrors</span></li>
                 <li><span data-ko>공식 릴리스에서 직접 내려받아 설치</span><span data-en>Signed direct install from official releases</span></li>
               </ul>
-              <a class="btn btn-dl-alt full-width" href="https://github.com/nowwcastle-sudo/naru/releases/download/v2.1.1/naru-full.apk" rel="noopener noreferrer">
-                <span data-ko>문자 포함판 받기 (226 KB)</span>
-                <span data-en>Download Full (226 KB)</span>
+              <a class="btn btn-dl-alt full-width" href="https://github.com/nowwcastle-sudo/naru/releases/download/v2.2.0/naru-full.apk" rel="noopener noreferrer">
+                <span data-ko>문자 포함판 받기 (~273 KB)</span>
+                <span data-en>Download Full (~273 KB)</span>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 5v12"/><path d="M7 12l5 5 5-5"/><path d="M5 19h14"/>
                 </svg>
@@ -2273,30 +2313,81 @@
           <div class="verify-body">
             <div class="hash-row">
               <div class="hash-row-top">
-                <span class="mono">naru-core.apk</span>
-                <button type="button" class="btn btn-compact" data-copy="a4bce900fd61f9f131f3b63dd26f411f66f0177ebcdb770ac9b38ba370e1a8f3"><span data-ko>복사</span><span data-en>Copy</span></button>
+                <span><span data-ko>v2.2.0 파일별 크기 및 SHA-256</span><span data-en>v2.2.0 APK sizes &amp; SHA-256 digests</span></span>
+                <a class="btn btn-compact" href="https://github.com/nowwcastle-sudo/naru/releases/download/v2.2.0/SHA256SUMS.txt" rel="noopener noreferrer">SHA256SUMS.txt</a>
               </div>
-              <span class="hash-value mono">a4bce900fd61f9f131f3b63dd26f411f66f0177ebcdb770ac9b38ba370e1a8f3</span>
-            </div>
-            <div class="hash-row">
-              <div class="hash-row-top">
-                <span class="mono">naru-full.apk</span>
-                <button type="button" class="btn btn-compact" data-copy="aab28220e5739d07288a87977aace3bf67411f91c44186cd6fd84a40ccc3fabc"><span data-ko>복사</span><span data-en>Copy</span></button>
-              </div>
-              <span class="hash-value mono">aab28220e5739d07288a87977aace3bf67411f91c44186cd6fd84a40ccc3fabc</span>
+              <span class="hash-value mono">naru-core.apk · 279,403 B · c6067ae5dc0d961759148eeee3832df9db74e113bcaa6e12286a3a91fac0d566<br>naru-full.apk · 279,402 B · ffae955890ff18733e0c4d339024aeee1fdfa3099169d775f332344e03d97a7e</span>
             </div>
             <div class="hash-row">
               <div class="hash-row-top">
                 <span><span data-ko>공식 서명 인증서</span><span data-en>Official signing certificate</span></span>
                 <div class="ctrl-group">
                   <button type="button" class="btn btn-compact" data-copy="56798d0f4fc8083d8d5e1c12163776dd033984448d9c2d8a53b0c2fdcf217295"><span data-ko>복사</span><span data-en>Copy</span></button>
-                  <a class="btn btn-compact" href="https://github.com/nowwcastle-sudo/naru/releases/download/v2.1.1/SHA256SUMS.txt" rel="noopener noreferrer">SHA256SUMS.txt</a>
                 </div>
               </div>
               <span class="hash-value mono">56798d0f4fc8083d8d5e1c12163776dd033984448d9c2d8a53b0c2fdcf217295</span>
             </div>
           </div>
         </details>
+
+        <div id="whats-new" class="section-head reveal">
+          <div class="section-head-copy">
+            <h2>
+              <span data-ko>v2.2.0에서 달라진 점</span>
+              <span data-en>What's new in v2.2.0</span>
+            </h2>
+            <p>
+              <span data-ko>처음 설치하는 분과 매일 쓰는 분 모두에게 꼭 필요한 개선만 담았습니다.</span>
+              <span data-en>Focused upgrades for smoother first-run setup and calmer everyday control.</span>
+            </p>
+          </div>
+          <span class="section-index mono">v2.2.0</span>
+        </div>
+
+        <div class="steps-grid reveal">
+          <article class="bezel step-card">
+            <div class="bezel-core">
+              <span class="step-num">01</span>
+              <h3><span data-ko>3단계 초기 설정 마법사</span><span data-en>Guided 3-step setup</span></h3>
+              <p><span data-ko>권한 허용부터 클라우드 연결까지 안내합니다. 사이드로드로 알림 권한이 막히면 Android 13-16 제한된 설정 안내가 자동으로 펼쳐집니다.</span><span data-en>Walks through permissions, storage, and pairing, with an auto-expanding Android 13-16 Restricted Settings helper.</span></p>
+            </div>
+          </article>
+          <article class="bezel step-card">
+            <div class="bezel-core">
+              <span class="step-num">02</span>
+              <h3><span data-ko>동등한 1탭 클라우드 3종</span><span data-en>Equal 1-tap clouds</span></h3>
+              <p><span data-ko>Google Drive와 기본 앱 ID가 내장된 OneDrive를 간편하게 연결하고, NAS / WebDAV는 Synology·Nextcloud·ownCloud 프리셋과 스마트 URL 붙여넣기를 지원합니다.</span><span data-en>One-tap Google Drive and OneDrive PKCE (built-in App ID), plus HTTPS NAS / WebDAV presets and smart URL paste.</span></p>
+            </div>
+          </article>
+          <article class="bezel step-card">
+            <div class="bezel-core">
+              <span class="step-num">03</span>
+              <h3><span data-ko>AI 연동 카드 &amp; 자동 슬림 콘솔</span><span data-en>Spotlight AI pairing</span></h3>
+              <p><span data-ko>암호화 환영 테스트를 보내 연결을 확인하고, 실제 3/3 준비 상태가 완료되면 설정 카드가 자동으로 접혀 화면이 깔끔해집니다.</span><span data-en>Send a welcome encrypted test ping to complete your real 3/3 checklist, then the console slims down automatically.</span></p>
+            </div>
+          </article>
+          <article class="bezel step-card">
+            <div class="bezel-core">
+              <span class="step-num">04</span>
+              <h3><span data-ko>1시간 일시정지 &amp; 알림 빠른 버튼</span><span data-en>Snooze &amp; quick actions</span></h3>
+              <p><span data-ko>1시간 뒤 자동으로 다시 시작되는 일시정지, 상단 알림의 지금 동기화 / 미분류 정리 버튼, 클릭 가능한 미분류 타일, 권한 해제 시에만 뜨는 복구 알림을 지원합니다.</span><span data-en>Timed 1h auto-resume snooze, Sync Now / Triage notification actions, clickable unclassified tile, and zero-nag revocation alerts.</span></p>
+            </div>
+          </article>
+          <article class="bezel step-card">
+            <div class="bezel-core">
+              <span class="step-num">05</span>
+              <h3><span data-ko>다중 선택 교정 &amp; 5초 실행 취소</span><span data-en>Batch triage &amp; override</span></h3>
+              <p><span data-ko>상위 앱 필터 칩으로 미분류 알림을 골라 한 번에 정리하고 5초 안에 되돌립니다. 클라우드 AI 규칙도 내 폰에서 바로 덮어쓸 수 있습니다.</span><span data-en>Multi-select batch triage with top-app filter chips, 5s batch Undo, and on-device overrides for AI rules.</span></p>
+            </div>
+          </article>
+          <article class="bezel step-card">
+            <div class="bezel-core">
+              <span class="step-num">06</span>
+              <h3><span data-ko>빠른 캐시 &amp; 문자 시각 보호</span><span data-en>Fast cache &amp; SMS guard</span></h3>
+              <p><span data-ko>개인정보 없는 로컬 메타데이터 캐시로 조회 속도를 높이고, 실시간 문자 수신 시각을 정확하게 지키도록 보호합니다.</span><span data-en>Zero-PII reader cache fast path speeds up repeated queries alongside a live SMS timestamp guard.</span></p>
+            </div>
+          </article>
+        </div>
 
         <div id="start" class="section-head reveal">
           <div class="section-head-copy">
@@ -2305,8 +2396,8 @@
               <span data-en>Set up in 3 simple steps</span>
             </h2>
             <p>
-              <span data-ko>설치 후 앱 화면의 안내를 따라 권한을 켜고 내 클라우드를 한 번 연결하면 끝납니다.</span>
-              <span data-en>Install the app, toggle permissions, and connect one cloud folder you already own.</span>
+              <span data-ko>설치 후 자동 실행되는 설정 마법사를 따라 권한을 켜고 내 클라우드를 한 번 연결하면 끝납니다.</span>
+              <span data-en>Follow the guided wizard on first launch to toggle permissions and link one cloud folder you already own.</span>
             </p>
           </div>
           <span class="section-index"><span data-ko>시작 안내</span><span data-en>Setup</span></span>
@@ -2316,19 +2407,19 @@
           <article class="bezel step-card">
             <div class="bezel-core">
               <h3><span data-ko>권한 허용하기</span><span data-en>Grant access</span></h3>
-              <p><span data-ko>알림 접근과 배터리 제한 해제를 켜 둡니다. 문자 포함판을 쓰신다면 문자 수신 권한도 함께 켤 수 있습니다.</span><span data-en>Allow notification access and battery exemption. Turn on optional text capture if using the Full build.</span></p>
+              <p><span data-ko>알림 접근과 배터리 제한 해제를 켜 둡니다. 사이드로드 제한이 걸리면 안내가 자동으로 펼쳐지며, 문자 포함판은 문자 수신도 함께 켤 수 있습니다.</span><span data-en>Allow notification access and battery exemption. Restricted Settings help expands automatically when needed, plus optional SMS on Full.</span></p>
             </div>
           </article>
           <article class="bezel step-card">
             <div class="bezel-core">
               <h3><span data-ko>내 클라우드 연결하기</span><span data-en>Connect your cloud</span></h3>
-              <p><span data-ko>Google Drive, 개인 OneDrive, 개인 NAS 중 원하는 곳 한 곳을 고르면 전용 폴더와 도구가 자동으로 준비됩니다.</span><span data-en>Link Google Drive, personal OneDrive, or your private HTTPS NAS. A dedicated archive folder is created automatically.</span></p>
+              <p><span data-ko>Google Drive, 기본 앱 ID가 내장된 OneDrive, 프리셋 기반 개인 NAS 중 한 곳을 고르면 전용 폴더와 도구가 자동으로 준비됩니다.</span><span data-en>Link Google Drive, personal OneDrive (built-in App ID), or preset HTTPS NAS. A dedicated archive folder is created automatically.</span></p>
             </div>
           </article>
           <article class="bezel step-card">
             <div class="bezel-core">
-              <h3><span data-ko>AI 비서에 연결하기</span><span data-en>Link your AI assistant</span></h3>
-              <p><span data-ko>내 비밀키를 AI의 안전한 금고에 저장한 뒤, 아래 연결 문구를 복사해 대화창에 한 번만 붙여 넣으세요.</span><span data-en>Store your encryption key inside your AI secret vault, then paste the ready-made setup message once.</span></p>
+              <h3><span data-ko>AI 비서 연결 &amp; 환영 테스트</span><span data-en>Pair AI &amp; test ping</span></h3>
+              <p><span data-ko>비밀키를 AI의 안전한 금고에 저장하고 연결 문구를 붙여 넣은 뒤, 환영 암호화 테스트 전송으로 3/3 준비를 마칩니다.</span><span data-en>Store your key inside your AI secret vault, paste the setup message, and send the welcome encrypted test ping to finish 3/3.</span></p>
             </div>
           </article>
         </div>
@@ -2365,7 +2456,7 @@
         <div class="bezel-core">
           <div class="footer-top">
             <div>
-              <span class="spec-badge is-jade mono">Naru v2.1.1</span>
+              <span class="spec-badge is-jade mono">Naru v2.2.0</span>
               <h2>
                 <span data-ko>내 휴대폰 기록은 내가 잠그고, 내가 보관합니다</span>
                 <span data-en>Your phone context stays locked and owned by you</span>
@@ -2571,8 +2662,8 @@
             en: "See active encryption status, waiting counts, and pause or sync buttons in one clean view."
           },
           alt: {
-            ko: "나루 v2.1.1 홈과 상태 화면",
-            en: "Naru v2.1.1 home and live sync status screen"
+            ko: "나루 v2.2.0 홈과 상태 화면",
+            en: "Naru v2.2.0 home and live sync status screen"
           },
           pins: [
             {
@@ -2601,8 +2692,8 @@
             en: "Manage cloud folders, optional recording backup, privacy options, and secret-free backups."
           },
           alt: {
-            ko: "나루 v2.1.1 저장소와 보안 화면",
-            en: "Naru v2.1.1 storage, security, and backup screen"
+            ko: "나루 v2.2.0 저장소와 보안 화면",
+            en: "Naru v2.2.0 storage, security, and backup screen"
           },
           pins: [
             {
@@ -2631,8 +2722,8 @@
             en: "Organize recent unsorted notifications in one tap while protecting essential texts and calls."
           },
           alt: {
-            ko: "나루 v2.1.1 빠른 분류 화면",
-            en: "Naru v2.1.1 quick sort screen"
+            ko: "나루 v2.2.0 빠른 분류 화면",
+            en: "Naru v2.2.0 quick sort screen"
           },
           pins: [
             {

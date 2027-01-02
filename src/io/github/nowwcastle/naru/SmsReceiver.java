@@ -58,7 +58,7 @@ public final class SmsReceiver extends BroadcastReceiver {
             if (partBody.isEmpty()) {
                 partBody = EventRules.safe(msg.getMessageBody());
             }
-            long smscMs = EventRules.timestamp(msg.getTimestampMillis(), now);
+            long smscMs = EventRules.liveTimestamp(msg.getTimestampMillis(), now);
             SmsPartAccumulator acc = grouped.get(sender);
             if (acc == null) {
                 acc = new SmsPartAccumulator(sender, smscMs);

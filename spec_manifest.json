@@ -19,6 +19,7 @@
     "OAuthPkce.java",
     "WebhookClient.java",
     "WebDavClient.java",
+    "WebDavPresets.java",
     "OneDriveClient.java"
   ],
   "invariants": [

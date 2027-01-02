@@ -555,6 +555,190 @@ class NaruReadCliTests(unittest.TestCase):
             res_strict = _run_cli(["query", "--root", tmp, "--no-rules", "--strict-encrypted"], key=key_str)
             self.assertNotEqual(res_strict.returncode, 0)
 
+    def test_tag_vocabulary_unification_and_device_override(self) -> None:
+        key_str, k_enc, k_mac = _make_key()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ev_dir = root / "2026-12" / "events"
+            ev_dir.mkdir(parents=True)
+            inner_custom = {
+                "ts_ms": 1798600000000, "iso_time": "2026-12-30T12:06:40+09:00",
+                "kind": "noti", "pkg": "com.example.work", "app": "Work",
+                "channel_id": "ch", "category": "msg", "sender": "Boss",
+                "title": "Standup", "body": "At 10am", "tag": "work",
+            }
+            inner_default = dict(inner_custom, ts_ms=1798600001000, tag="payment")
+            inner_uncl = dict(inner_custom, ts_ms=1798600002000, tag="unclassified")
+            (ev_dir / "2026-12-30.jsonl").write_text("\n".join([
+                naru_read.encrypt_line(inner_custom, "c1", k_enc),
+                naru_read.encrypt_line(inner_default, "c2", k_enc),
+                naru_read.encrypt_line(inner_uncl, "c3", k_enc),
+            ]) + "\n", encoding="utf-8")
+
+            # Static --schema without --root keeps 11 builtin tags
+            r_sch0 = _run_cli(["--schema"])
+            self.assertEqual(r_sch0.returncode, 0, r_sch0.stderr)
+            sch0 = json.loads(r_sch0.stdout.strip())
+            self.assertEqual(len(sch0["builtin_tags"]), 11)
+            self.assertEqual(sch0["custom_tags"], [])
+            self.assertEqual(sch0["tags"], sch0["builtin_tags"])
+            self.assertIn("device_override", sch0["tag_sources"])
+            self.assertIn("tag_device", sch0["tag_sources"])
+
+            # Write ai_rules.json.naru (custom tag "finance" + default "payment") and phone_overrides.json.naru ("family" + deleted "ghost")
+            naru_read.save_rulebook(root, {"rules": [
+                {"id": "r1", "tag": "finance", "pkg": "com.bank", "channel_id": "", "sender": "", "contains": "", "pattern": ""},
+                {"id": "r2", "tag": "payment", "pkg": "com.card", "channel_id": "", "sender": "", "contains": "", "pattern": ""},
+            ], "applied_feedback_ids": []}, k_enc, k_mac)
+            po_payload = {"ts_ms": 1798600000000, "rev": 1, "entries": [
+                {"k": "com.fam|*|*", "t": "family", "u": 1, "d": False},
+                {"k": "com.old|*|*", "t": "ghost", "u": 1, "d": True},
+                {"k": "com.x|*|*", "t": "unclassified", "u": 1, "d": False},
+            ]}
+            (root / "rules" / "phone_overrides.json.naru").write_text(
+                naru_read.encrypt_line(po_payload, naru_read.PHONE_OVERRIDES_ID, k_enc) + "\n", encoding="utf-8"
+            )
+
+            # --schema --root discovers sorted custom tags and never crashes without key
+            r_sch1 = _run_cli(["--schema", "--root", str(root)], key=key_str)
+            self.assertEqual(r_sch1.returncode, 0, r_sch1.stderr)
+            sch1 = json.loads(r_sch1.stdout.strip())
+            self.assertEqual(sch1["custom_tags"], ["family", "finance"])
+            self.assertEqual(sch1["tags"], sch1["builtin_tags"] + ["family", "finance"])
+            r_nokey = _run_cli(["--schema", "--root", str(root)], key=None)
+            self.assertEqual(r_nokey.returncode, 0, r_nokey.stderr)
+            self.assertEqual(json.loads(r_nokey.stdout.strip())["custom_tags"], [])
+
+            # doctor reports builtin_tags & custom_tags in JSON and human output
+            r_doc_j = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(r_doc_j.returncode, 0, r_doc_j.stderr)
+            doc_d = json.loads(r_doc_j.stdout.strip())["data"]
+            self.assertEqual(len(doc_d["builtin_tags"]), 11)
+            self.assertEqual(doc_d["custom_tags"], ["family", "finance"])
+            r_doc_h = _run_cli(["doctor", "--root", str(root), "--no-cache"], key=key_str)
+            self.assertEqual(r_doc_h.returncode, 0, r_doc_h.stderr)
+            self.assertIn("custom_tags", r_doc_h.stdout)
+            self.assertIn("family, finance", r_doc_h.stdout)
+
+            # resolve_event_tag & query --no-rules distinguish device_override vs tag_device
+            self.assertEqual(naru_read.resolve_event_tag(inner_custom, []), ("work", "work", "device_override"))
+            self.assertEqual(naru_read.resolve_event_tag(inner_default, []), ("payment", "payment", "tag_device"))
+            self.assertEqual(naru_read.resolve_event_tag(inner_uncl, []), ("unclassified", "unclassified", "tag_device"))
+            r_q = _run_cli(["query", "--root", str(root), "--no-rules", "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(r_q.returncode, 0, r_q.stderr)
+            by_id = {ev["id"]: ev for ev in json.loads(r_q.stdout.strip())["data"]}
+            self.assertEqual(by_id["c1"]["tag_source"], "device_override")
+            self.assertEqual(by_id["c2"]["tag_source"], "tag_device")
+            self.assertEqual(by_id["c3"]["tag_source"], "tag_device")
+
+            # _apply_retroactive_streaming counts matched only for rule hits
+            matched, updated, _ = naru_read._apply_retroactive_streaming(
+                root, [{"id": "r1", "tag": "finance", "pkg": "com.other", "channel_id": "", "sender": "", "contains": "", "pattern": ""}],
+                k_enc, [k_enc], force_today=True, dry_run=True,
+            )
+            self.assertEqual((matched, updated), (0, 0))
+
+    def test_day_meta_v2_zero_pii_cache_fast_path(self) -> None:
+        import io, sqlite3
+        from contextlib import redirect_stdout
+        key_str, k_enc, k_mac = _make_key()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "archive"
+            ev_dir = root / "2026-12" / "events"
+            ev_dir.mkdir(parents=True)
+            cache_file = Path(tmp) / "meta_test.sqlite"
+            day_file = ev_dir / "2026-12-20.jsonl"
+            ts0 = 1797724800000  # 2026-12-20T00:00:00Z
+            ev_secret = {
+                "ts_ms": ts0 + 3600000, "iso_time": "2026-12-20T01:00:00+00:00",
+                "kind": "noti", "pkg": "com.bank.secret", "app": "SecretBank",
+                "channel_id": "alerts", "category": "msg", "sender": "Alice_01012345678",
+                "title": "PRIVATE_TITLE_456", "body": "SUPER_SECRET_BODY_123", "tag": "unclassified",
+            }
+            day_file.write_text(naru_read.encrypt_line(ev_secret, "s1", k_enc) + "\n", encoding="utf-8")
+            empty_file = ev_dir / "2026-12-21.jsonl"
+            empty_file.write_text("", encoding="utf-8")
+
+            orig_cache_fn = naru_read._cache_db_path
+            orig_decrypt_fn = naru_read.decrypt_line_with_keyring
+            calls = {"n": 0}
+            def _counting_decrypt(env, keys):
+                calls["n"] += 1
+                return orig_decrypt_fn(env, keys)
+
+            naru_read._cache_db_path = lambda r=None: cache_file
+            naru_read.decrypt_line_with_keyring = _counting_decrypt
+            try:
+                def _run_inproc(argv: list[str]) -> dict:
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        rc = naru_read.main(argv)
+                    self.assertEqual(rc, 0)
+                    return json.loads(buf.getvalue().strip())
+
+                # 1st query populates day_meta_v2
+                out1 = _run_inproc(["query", "--root", str(root), "--key", key_str, "--tz", "UTC", "--agent"])
+                self.assertEqual(calls["n"], 1)
+                self.assertEqual(len(out1["data"]), 1)
+
+                # (a) 2nd query with nonexistent tag skips decrypt AND preserves hint count
+                calls["n"] = 0
+                out2 = _run_inproc(["query", "--root", str(root), "--key", key_str, "--since", "2026-12-20", "--until", "2026-12-20", "--tz", "UTC", "--tag", "nonexistent", "--agent"])
+                self.assertEqual(calls["n"], 0)
+                self.assertEqual(out2["data"], [])
+                self.assertEqual(out2["stats"]["cache_hits"], 2)  # 12-20 (tag miss) + 12-21 (empty)
+                self.assertIn("1 unclassified", out2["stats"]["hint"])
+
+                # Out-of-range query also skips decrypt
+                calls["n"] = 0
+                out3 = _run_inproc(["query", "--root", str(root), "--key", key_str, "--since", "2026-12-22", "--until", "2026-12-22", "--tz", "UTC", "--agent"])
+                self.assertEqual(calls["n"], 0)
+                self.assertEqual(out3["data"], [])
+                self.assertEqual(out3["stats"]["cache_hits"], 2)
+
+                # pending-feedback skips decrypt when has_feedback == 0
+                calls["n"] = 0
+                out_fb = _run_inproc(["pending-feedback", "--root", str(root), "--key", key_str, "--agent"])
+                self.assertEqual(calls["n"], 0)
+                self.assertEqual(out_fb["data"], [])
+                self.assertEqual(out_fb["stats"]["cache_hits"], 2)
+
+                # (c) Verify exact schema & ZERO PII in day_meta_v2
+                conn = sqlite3.connect(str(cache_file))
+                cols = [r[1] for r in conn.execute("PRAGMA table_info(day_meta_v2)").fetchall()]
+                rows = conn.execute("SELECT * FROM day_meta_v2").fetchall()
+                conn.close()
+                self.assertEqual(cols, [
+                    "day", "kfp", "rules_sha8", "mtime_ns", "size_bytes", "sha8",
+                    "min_ts_ms", "max_ts_ms", "event_count", "uncl_count", "has_feedback",
+                    "skipped_lines", "tags_csv", "kinds_csv",
+                ])
+                raw_dump = repr(rows)
+                for secret in ("SUPER_SECRET_BODY_123", "PRIVATE_TITLE_456", "Alice_01012345678", key_str):
+                    self.assertNotIn(secret, raw_dump)
+                self.assertNotIn(b"SUPER_SECRET_BODY_123", cache_file.read_bytes())
+
+                # (b) Modifying rules invalidates cache (different rules_sha8)
+                naru_read.save_rulebook(root, {"rules": [
+                    {"id": "r1", "tag": "payment", "pkg": "com.bank.secret", "channel_id": "", "sender": "", "contains": "", "pattern": ""},
+                ], "applied_feedback_ids": []}, k_enc, k_mac)
+                calls["n"] = 0
+                out_rule = _run_inproc(["query", "--root", str(root), "--key", key_str, "--tz", "UTC", "--tag", "payment", "--agent"])
+                self.assertEqual(calls["n"], 2)  # 1 rulebook + 1 event (cache invalidated by rules_sha8)
+                self.assertEqual(len(out_rule["data"]), 1)
+
+                # Modifying the day file invalidates cache
+                calls["n"] = 0
+                ev_secret2 = dict(ev_secret, ts_ms=ts0 + 7200000, body="SECOND_EVENT_BODY")
+                with day_file.open("a", encoding="utf-8") as fh:
+                    fh.write(naru_read.encrypt_line(ev_secret2, "s2", k_enc) + "\n")
+                out_mod = _run_inproc(["query", "--root", str(root), "--key", key_str, "--tz", "UTC", "--tag", "payment", "--agent"])
+                self.assertEqual(calls["n"], 3)  # 1 rulebook + 2 events (cache invalidated by file change)
+                self.assertEqual(len(out_mod["data"]), 2)
+            finally:
+                naru_read._cache_db_path = orig_cache_fn
+                naru_read.decrypt_line_with_keyring = orig_decrypt_fn
+
 
 if __name__ == "__main__":
     unittest.main()

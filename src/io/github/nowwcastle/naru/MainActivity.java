@@ -66,6 +66,7 @@ public final class MainActivity extends Activity
         buildShell();
         OAuthCoordinator.attachCallback(this);
         handleIntent(getIntent());
+        handleTabExtra(getIntent());
         renderCurrentTab();
         BridgeService.start(this);
     }
@@ -75,12 +76,14 @@ public final class MainActivity extends Activity
         super.onNewIntent(intent);
         setIntent(intent);
         handleIntent(intent);
+        if (handleTabExtra(intent)) { renderCurrentTab(); }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         if (isNotificationListenerEnabled()) {
+            Config.setNotiEverGranted(this, true);
             NotiService.requestRebindIfNeeded(this);
         }
         renderCurrentTab();
@@ -171,6 +174,19 @@ public final class MainActivity extends Activity
     @Override
     public void refreshTab() {
         renderCurrentTab();
+    }
+
+    @Override
+    public void openQuickFixTab() {
+        activeTab = 1;
+        renderCurrentTab();
+    }
+
+    private boolean handleTabExtra(Intent intent) {
+        if (intent == null || intent.getIntExtra("open_tab", -1) != 1) return false;
+        intent.removeExtra("open_tab");
+        activeTab = 1;
+        return true;
     }
 
     @Override
@@ -701,6 +717,7 @@ public final class MainActivity extends Activity
         lastBannerText = clipMsg(text);
         lastBannerError = isError;
         UiKit.applyBannerState(this, oauthBannerWrap, oauthBannerText, lastBannerText, isError);
+        OnboardingWizard.onOAuthBanner(lastBannerText, isError);
     }
 
     private void restoreBannerIfAny() {

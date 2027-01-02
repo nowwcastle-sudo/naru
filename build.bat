@@ -164,6 +164,7 @@ for %%F in (
     "src\io\github\nowwcastle\naru\PhoneOverridesCodec.java"
     "src\io\github\nowwcastle\naru\SmsDedup.java"
     "src\io\github\nowwcastle\naru\WebDavClient.java"
+    "src\io\github\nowwcastle\naru\WebDavPresets.java"
     "src\io\github\nowwcastle\naru\OneDriveClient.java"
 ) do (
     if not exist "%%~F" (

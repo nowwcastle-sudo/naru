@@ -174,7 +174,8 @@ public final class NotiService extends NotificationListenerService {
             StatusBarNotification sbn,
             Notification n,
             String pkg) {
-        long postTime = EventRules.timestamp(sbn.getPostTime(), System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        long postTime = EventRules.liveTimestamp(sbn.getPostTime(), now);
         String sbnKey = EventRules.safe(sbn.getKey());
         String channelId = EventRules.safe(n.getChannelId());
         String category = EventRules.safe(n.category);
@@ -202,7 +203,7 @@ public final class NotiService extends NotificationListenerService {
                     String msgText = charSeqStr(mb.getCharSequence("text"));
                     String msgSender = extractMessageSender(mb);
                     long rawTime = mb.getLong("time", 0L);
-                    long validTime = EventRules.timestamp(rawTime, 0L);
+                    long validTime = rawTime > 0L ? EventRules.liveTimestamp(rawTime, postTime) : 0L;
                     long msgTime = validTime > 0L ? validTime : postTime;
                     if (!msgText.isEmpty()) {
                         if (validTime == 0L) {

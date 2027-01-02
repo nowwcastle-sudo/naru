@@ -42,7 +42,10 @@ public final class EventRules {
     public static final long OFFLINE_RETRY_MAX_MS = 5L * 60_000L;
 
     public static final long YEAR_2000_MS = 946_684_800_000L;
+    public static final long YEAR_2020_MS = 1_577_836_800_000L;
     public static final long YEAR_2100_MS = 4_102_444_800_000L;
+    public static final long LIVE_MAX_PAST_SKEW_MS = 30L * 86_400_000L;
+    public static final long LIVE_MAX_FUTURE_SKEW_MS = 24L * 3600_000L;
 
     public static final Set<String> PROTECTED_IGNORE_PACKAGES = Collections.unmodifiableSet(
             new LinkedHashSet<String>(Arrays.asList(
@@ -291,6 +294,20 @@ public final class EventRules {
             }
         }
         return fallback;
+    }
+
+    public static long liveTimestamp(long candidate, long nowMs) {
+        long fallback = timestamp(nowMs, nowMs);
+        long norm = timestamp(candidate, 0L);
+        if (norm <= 0L) {
+            return fallback;
+        }
+        if (fallback >= YEAR_2020_MS
+                && fallback < YEAR_2100_MS
+                && (norm < fallback - LIVE_MAX_PAST_SKEW_MS || norm > fallback + LIVE_MAX_FUTURE_SKEW_MS)) {
+            return fallback;
+        }
+        return norm;
     }
 
     public static String sanitizeKeyPart(String s) {

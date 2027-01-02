@@ -539,18 +539,27 @@ class NaruReadV2Tests(unittest.TestCase):
         self.assertEqual(naru_read.normalized_group_key("com.a", "ch|1", "s|2"), "com.a|ch_1|s_2")
 
         with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "archive"
+            ev_dir = root / "2026-12" / "events"
+            ev_dir.mkdir(parents=True)
             cache_file = Path(tmp) / "meta.sqlite"
             orig_fn = naru_read._cache_db_path
-            naru_read._cache_db_path = lambda: cache_file
+            naru_read._cache_db_path = lambda r=None: cache_file
             try:
-                day_file = Path(tmp) / "2026-12-26.jsonl"
-                day_file.write_text("{}\n", encoding="utf-8")
-                self.assertFalse(naru_read._update_day_cache(day_file, 1, no_cache=False))
-                self.assertTrue(naru_read._update_day_cache(day_file, 1, no_cache=False))
+                day_file = ev_dir / "2026-12-26.jsonl"
+                plain_ev = {"v": 1, "id": "p1", "encrypted": False, "ts_ms": 1798243200000, "iso_time": "2026-12-26T00:00:00+00:00", "kind": "noti", "pkg": "com.a", "tag": "chat"}
+                day_file.write_text(naru_read.one_line_json(plain_ev) + "\n", encoding="utf-8")
+                _, hits1, _ = naru_read._iter_archive_events(root, None, no_cache=False, required_tag="nonexistent")
+                _, hits2, _ = naru_read._iter_archive_events(root, None, no_cache=False, required_tag="nonexistent")
+                self.assertEqual((hits1, hits2), (0, 1))
                 conn = sqlite3.connect(str(cache_file))
-                cols = [row[1] for row in conn.execute("PRAGMA table_info(day_meta)").fetchall()]
+                cols = [row[1] for row in conn.execute("PRAGMA table_info(day_meta_v2)").fetchall()]
                 conn.close()
-                self.assertEqual(cols, ["day", "sha8", "mtime_ns", "size_bytes", "event_count"])
+                self.assertEqual(cols, [
+                    "day", "kfp", "rules_sha8", "mtime_ns", "size_bytes", "sha8",
+                    "min_ts_ms", "max_ts_ms", "event_count", "uncl_count", "has_feedback",
+                    "skipped_lines", "tags_csv", "kinds_csv",
+                ])
             finally:
                 naru_read._cache_db_path = orig_fn
 

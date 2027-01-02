@@ -29,6 +29,7 @@ public final class EventRulesTest {
         testShouldDrop();
         testIsoTimeDayKeyAndClip();
         testTimestampNormalization();
+        testLiveTimestamp();
         testRetryDelayAndRetryAfter();
         testCanonicalIdentities();
         testDriveRulesHelpers();
@@ -370,6 +371,20 @@ public final class EventRulesTest {
         assert EventRules.timestamp(5_000_000_000_000L, fallback) == fallback : "post-2100 ms -> fallback";
     }
 
+    private static void testLiveTimestamp() {
+        long now = 1_798_700_000_000L; // 2026-12-31
+        long bogus2000 = 946_771_200_000L; // 2000-01-02T00:00:00Z
+        assert EventRules.liveTimestamp(bogus2000, now) == now : "2000-01-02 -> now";
+        assert EventRules.liveTimestamp(now + 48L * 3600_000L, now) == now : "+48h -> now";
+        assert EventRules.liveTimestamp(now - 31L * 86_400_000L, now) == now : "-31d -> now";
+        long delayed5d = now - 5L * 86_400_000L;
+        assert EventRules.liveTimestamp(delayed5d, now) == delayed5d : "-5d preserved";
+        long future23h = now + 23L * 3600_000L;
+        assert EventRules.liveTimestamp(future23h, now) == future23h : "+23h preserved";
+        assert EventRules.liveTimestamp(0L, now) == now : "0L -> now";
+        assert EventRules.liveTimestamp(bogus2000, bogus2000) == bogus2000 : "pre-2020 now skips skew guard";
+    }
+
     private static void testRetryDelayAndRetryAfter() {
         assert EventRules.retryDelayMs(401, 0, 0L, 300_000L) == 30L * 60_000L;
         assert EventRules.retryDelayMs(403, 2, 1_000L, 300_000L) == 30L * 60_000L;
@@ -449,11 +464,30 @@ public final class EventRulesTest {
             java.util.Locale.setDefault(java.util.Locale.KOREAN);
             assert L.isKo() : "Korean locale";
             assert "한글".equals(L.t("한글", "English")) : "ko text";
-            assert L.aiOnboardingPrompt().contains("연결해 줘") : "ko prompt";
+            String koNone = L.aiOnboardingPrompt();
+            assert koNone.contains("Google Drive") && koNone.contains("OneDrive") && koNone.contains("WebDAV") : "ko none";
+            String koGdrive = L.aiOnboardingPrompt(true, false, false);
+            assert koGdrive.contains("Google Drive") && !koGdrive.contains("OneDrive") && koGdrive.contains("./Naru_Archive") : "ko gdrive";
+            String koOd = L.aiOnboardingPrompt(false, true, false);
+            assert koOd.contains("OneDrive") && !koOd.contains("Google Drive") && koOd.contains("<OneDrive_AppFolder>") : "ko onedrive";
+            String koWd = L.aiOnboardingPrompt(false, false, true);
+            assert koWd.contains("WebDAV") && !koWd.contains("Google Drive") && !koWd.contains("OneDrive") : "ko webdav";
+            String koMulti = L.aiOnboardingPrompt(true, true, false);
+            assert koMulti.contains("Google Drive") && koMulti.contains("OneDrive") && !koMulti.contains("WebDAV") && koMulti.contains("<archive_root>") : "ko multi";
+
             java.util.Locale.setDefault(java.util.Locale.US);
             assert !L.isKo() : "English locale";
             assert "English".equals(L.t("한글", "English")) : "en text";
-            assert L.aiOnboardingPrompt().contains("Connect my Google Drive") : "en prompt";
+            String enNone = L.aiOnboardingPrompt();
+            assert enNone.contains("Google Drive") && enNone.contains("OneDrive") && enNone.contains("WebDAV") : "en none";
+            String enGdrive = L.aiOnboardingPrompt(true, false, false);
+            assert enGdrive.contains("my Google Drive Naru_Archive/") && !enGdrive.contains("OneDrive") : "en gdrive";
+            String enOd = L.aiOnboardingPrompt(false, true, false);
+            assert enOd.contains("OneDrive App Folder") && !enOd.contains("Google Drive") && enOd.contains("<OneDrive_AppFolder>") : "en onedrive";
+            String enWd = L.aiOnboardingPrompt(false, false, true);
+            assert enWd.contains("HTTPS NAS/WebDAV") && !enWd.contains("Google Drive") && !enWd.contains("OneDrive") : "en webdav";
+            String enMulti = L.aiOnboardingPrompt(true, false, true);
+            assert enMulti.contains("Google Drive") && enMulti.contains("WebDAV") && !enMulti.contains("OneDrive") && enMulti.contains("<archive_root>") : "en multi";
         } finally {
             java.util.Locale.setDefault(prev);
         }

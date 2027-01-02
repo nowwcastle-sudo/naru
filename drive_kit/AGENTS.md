@@ -10,7 +10,7 @@ Run `python tools/naru_read.py --schema` for live supported commands, flags (`--
 4. **Protected-App & Retroactive Safety**: Never set `tag=ignore` on SMS/telecom packages or `|sms|*` without `--approve-ignore`. Never run `--retroactive` on today's file without `--force-today`.
 
 ## Tag Boundary & Zero-Assumption Rule
-- **Universal Default Tags (11) vs Custom Tags**: Built-in global defaults are `otp`, `payment`, `delivery`, `chat`, `call`, `email`, `schedule`, `social`, `promo`, `system`, `ignore` (read live from `--schema` `tags`). Custom tags (e.g., `work`, `family`, `news`, `health`, `finance`) MUST match `tag_regex` (`^[a-z0-9_-]{1,32}$`) and live only in user/AI rules.
+- **Universal Default Tags (11) vs Custom Tags**: Built-in global defaults are `otp`, `payment`, `delivery`, `chat`, `call`, `email`, `schedule`, `social`, `promo`, `system`, `ignore` (read live from `--schema` `builtin_tags`; pass `--root <archive>` to include discovered `custom_tags` in `tags`). Custom tags (e.g., `work`, `family`, `news`, `health`, `finance`) MUST match `tag_regex` (`^[a-z0-9_-]{1,32}$`) and live only in user/AI rules (reported as `tag_source: "device_override"` when coming from device overrides without a matching AI rule).
 - **Resilience & Timezone**: Reads skip isolated corrupt/rotated lines when a key is present and report `stats.skipped_lines`/`stats.failed_files` (fail-closed if 0 lines succeed, `--strict`, or `--retroactive`). Pass `--tz <IANA|±HH:MM>` for timezone-independent date bounds.
 - **Global / Zero-PII Rule Generation**: Derive rules strictly from observed archive patterns (`cluster --agent` / `pending-feedback`); never assume personal apps, local paths, or private routines.
 

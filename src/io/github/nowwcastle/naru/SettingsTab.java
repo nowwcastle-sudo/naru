@@ -11,7 +11,14 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -29,21 +36,26 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.regex.Pattern;
 
 final class SettingsTab {
 
     private static final long STALE_DRIVE_MS = 16L * 3600_000L;
+    private static final Pattern CUSTOM_TAG_PATTERN = Pattern.compile("^[a-z0-9_-]{1,32}$");
 
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final ExecutorService BG_EXEC = Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -57,6 +69,7 @@ final class SettingsTab {
 
     interface Host {
         void refreshTab();
+        void openQuickFixTab();
         void toast(String msg);
         void onDriveDisconnected();
         void onOneDriveDisconnected();
@@ -81,30 +94,61 @@ final class SettingsTab {
         void setWebhookExpanded(boolean expanded);
     }
 
+    static final class WebDavDraft {
+        String preset;
+        String host;
+        String user;
+        String secret;
+        String feedbackText = "";
+        boolean feedbackError = false;
+        boolean testing = false;
+
+        WebDavDraft(String preset, String host, String user, String secret) {
+            this.preset = WebDavPresets.normalizePreset(preset);
+            this.host = host == null ? "" : host;
+            this.user = user == null ? "" : user;
+            this.secret = secret == null ? "" : secret;
+        }
+    }
+
+    private static boolean gdriveExpanded = false;
+    private static boolean gdriveExpansionInit = false;
     private static boolean oauthAdvancedExpanded = false;
     private static boolean onedriveExpanded = false;
+    private static boolean onedriveExpansionInit = false;
+    private static boolean onedriveAdvancedExpanded = false;
     private static boolean webdavExpanded = false;
+    private static boolean webdavExpansionInit = false;
+    private static boolean aiPairingExpanded = true;
+    private static boolean aiPairingExpansionInit = false;
+    private static boolean permissionsExpanded = true;
+    private static boolean permissionsExpansionInit = false;
+
     private static String draftClientId;
     private static String draftClientSecret;
+    private static String draftOneDriveClientId;
     private static String draftWebhookUrl;
+    private static WebDavDraft settingsWdDraft;
 
     static void clearDrafts() {
         draftClientId = null;
         draftClientSecret = null;
+        draftOneDriveClientId = null;
         draftWebhookUrl = null;
     }
 
     static void clearDraftSecret() {
         draftClientSecret = null;
+        if (settingsWdDraft != null) {
+            settingsWdDraft.secret = "";
+        }
+        OnboardingWizard.clearTransientSecrets();
     }
 
     private static void watchDraft(EditText et, final int slot) {
         et.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
 
             @Override
             public void afterTextChanged(Editable s) {
@@ -113,8 +157,10 @@ final class SettingsTab {
                     draftClientId = v;
                 } else if (slot == 1) {
                     draftClientSecret = v;
-                } else {
+                } else if (slot == 2) {
                     draftWebhookUrl = v;
+                } else if (slot == 3) {
+                    draftOneDriveClientId = v;
                 }
             }
         });
@@ -123,19 +169,74 @@ final class SettingsTab {
     private SettingsTab() {}
 
     static void render(Context c, Host host, LinearLayout parent) {
+        if (host != null && host.isNotificationListenerEnabled()) {
+            Config.setNotiEverGranted(c, true);
+        }
+        boolean ready3 = OnboardingWizard.isReady3of3(c, host);
+        if (!gdriveExpansionInit) {
+            gdriveExpanded = !Config.anyCloudConfigured(c) || Config.isDriveConnected(c);
+            gdriveExpansionInit = true;
+        }
+        if (!onedriveExpansionInit) {
+            onedriveExpanded = Config.isOneDriveConnected(c);
+            onedriveExpansionInit = true;
+        }
+        if (!webdavExpansionInit) {
+            webdavExpanded = Config.webdavEnabled(c) && !Config.webdavUrl(c).isEmpty();
+            webdavExpansionInit = true;
+        }
+        if (!aiPairingExpansionInit) {
+            aiPairingExpanded = !ready3;
+            aiPairingExpansionInit = true;
+        }
+        if (!permissionsExpansionInit) {
+            permissionsExpanded = !ready3;
+            permissionsExpansionInit = true;
+        }
+        if (!Config.aiPairingConfirmed(c) || Config.OVR_KEY_MISMATCH.equals(Config.overridesStatus(c))) {
+            aiPairingExpanded = true;
+        }
+        if (host != null && !host.isNotificationListenerEnabled()) {
+            permissionsExpanded = true;
+        }
+
         NaruTheme t = NaruTheme.of(c);
         LinearLayout healthBannerSlot = buildSyncHealthBannerSlot(c, t, host, parent);
         addTelemetryHeroCard(c, t, host, parent, healthBannerSlot);
-        addProgressStrip(c, t, host, parent);
-        addOnboardingStep1Card(c, t, host, parent);
-        addOnboardingStep2Card(c, t, host, parent);
-        addOnboardingStep3Card(c, t, host, parent);
-        addOneDriveSection(c, t, host, parent);
-        addWebDavSection(c, t, host, parent);
+        addReadinessStrip(c, t, host, parent);
+        addCloudStorageSection(c, t, host, parent);
+        addAiPairingSpotlightCard(c, t, host, parent);
+        addPermissionsCard(c, t, host, parent);
         addSafSection(c, t, host, parent);
         addSecuritySection(c, t, host, parent);
         addWebhookSection(c, t, host, parent);
         addDiagnosticsAndBackupCard(c, t, host, parent);
+
+        OnboardingWizard.refreshIfShowing(c, host);
+        OnboardingWizard.maybeAutoShow(c, host);
+    }
+
+    static boolean isAlive(Context c) {
+        if (c instanceof Activity) {
+            Activity a = (Activity) c;
+            return !a.isFinishing() && !a.isDestroyed();
+        }
+        return c != null;
+    }
+
+    static String buildAiOnboardingPrompt(Context c) {
+        return L.aiOnboardingPrompt(
+                Config.isDriveConnected(c),
+                Config.isOneDriveConnected(c),
+                Config.webdavActive(c));
+    }
+
+    static String computeKeyFingerprint(Context c) {
+        try {
+            return PhoneOverridesCodec.keyFingerprint(Config.getKeySet(c));
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -163,12 +264,230 @@ final class SettingsTab {
         }
     }
 
-    private static boolean isAlive(Context c) {
-        if (c instanceof Activity) {
-            Activity a = (Activity) c;
-            return !a.isFinishing() && !a.isDestroyed();
+    static void openNotificationAccessWithFallback(Context c, Host host) {
+        try {
+            c.startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            return;
+        } catch (ActivityNotFoundException ignored) {
+            // Fall through to general Settings screen.
         }
-        return c != null;
+        try {
+            c.startActivity(new Intent(Settings.ACTION_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            host.toast(L.t("알림 접근 설정 화면을 열 수 없습니다.", "Could not open Notification Access settings."));
+        }
+    }
+
+    static void openAppInfoSettings(Context c, Host host) {
+        Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        details.setData(Uri.parse("package:" + c.getPackageName()));
+        try {
+            c.startActivity(details);
+            return;
+        } catch (ActivityNotFoundException ignored) {
+            // Fall through to general Settings screen.
+        }
+        try {
+            c.startActivity(new Intent(Settings.ACTION_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            host.toast(L.t("앱 정보 화면을 열 수 없습니다.", "Could not open App Info settings."));
+        }
+    }
+
+    static void openOneUiBatterySettings(Context c, Host host) {
+        Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        details.setData(Uri.parse("package:" + c.getPackageName()));
+        try {
+            c.startActivity(details);
+            return;
+        } catch (ActivityNotFoundException ignored) {
+            // Fall through to general battery optimization settings.
+        }
+        try {
+            c.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            host.toast(L.t("배터리 설정 화면을 열 수 없습니다.", "Could not open battery settings."));
+        }
+    }
+
+    static View makeCheckBadge(Context c, NaruTheme t, int sizeDp) {
+        FrameLayout badge = new FrameLayout(c);
+        badge.setBackground(NaruTheme.pill(c, t.accent, 0));
+        ImageView iv = new ImageView(c);
+        iv.setImageDrawable(new CheckMarkDrawable(t.onAccent, UiKit.dp(c, sizeDp)));
+        iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int inset = UiKit.dp(c, Math.max(3, sizeDp / 5));
+        FrameLayout.LayoutParams iLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        iLp.setMargins(inset, inset, inset, inset);
+        badge.addView(iv, iLp);
+        badge.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(c, sizeDp), UiKit.dp(c, sizeDp)));
+        return badge;
+    }
+
+    private static final class CheckMarkDrawable extends Drawable {
+        private final Paint paint;
+        private final int sizePx;
+
+        CheckMarkDrawable(int color, int sizePx) {
+            this.sizePx = sizePx;
+            this.paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            this.paint.setColor(color);
+            this.paint.setStyle(Paint.Style.STROKE);
+            this.paint.setStrokeCap(Paint.Cap.ROUND);
+            this.paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override public int getIntrinsicWidth() { return sizePx; }
+        @Override public int getIntrinsicHeight() { return sizePx; }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            float w = b.width();
+            float h = b.height();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            paint.setStrokeWidth(Math.max(2f, Math.min(w, h) * 0.16f));
+            Path p = new Path();
+            p.moveTo(b.left + w * 0.18f, b.top + h * 0.52f);
+            p.lineTo(b.left + w * 0.42f, b.top + h * 0.76f);
+            p.lineTo(b.left + w * 0.84f, b.top + h * 0.28f);
+            canvas.drawPath(p, paint);
+        }
+
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
+        @Override public void setColorFilter(ColorFilter cf) { paint.setColorFilter(cf); invalidateSelf(); }
+        @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    static String readClipboardText(Context c) {
+        ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm == null || !cm.hasPrimaryClip()) {
+            return "";
+        }
+        ClipData clip = cm.getPrimaryClip();
+        if (clip == null || clip.getItemCount() <= 0) {
+            return "";
+        }
+        CharSequence cs = clip.getItemAt(0).coerceToText(c);
+        return cs == null ? "" : cs.toString();
+    }
+
+    static void copyAiPrompt(Context c, Host host) {
+        copyPlainText(c, "Naru AI Onboarding", buildAiOnboardingPrompt(c));
+        Config.setAiPairingConfirmed(c, true);
+        host.toast(L.t("AI 연결 안내문을 복사했습니다. AI 비서에 붙여 넣어 주세요.", "AI setup prompt copied. Paste it once into your assistant."));
+    }
+
+    static void shareAiPrompt(Context c, Host host) {
+        String prompt = buildAiOnboardingPrompt(c);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT, L.t("Naru AI 비서 연결 안내문", "Naru AI Setup Prompt"));
+        send.putExtra(Intent.EXTRA_TEXT, prompt);
+        try {
+            c.startActivity(Intent.createChooser(send, L.t("안내문 공유", "Share Prompt")));
+            Config.setAiPairingConfirmed(c, true);
+        } catch (ActivityNotFoundException e) {
+            host.toast(L.t("공유할 앱을 찾을 수 없습니다.", "No app available to share text."));
+        }
+    }
+
+    static void enqueueWelcomeTestEvent(final Context c, final Host host, final Runnable onDone) {
+        final Context appCtx = c.getApplicationContext();
+        final boolean isEncrypted = Config.encryptText(appCtx);
+        final String modeLabel = isEncrypted ? "(E2EE)" : "(PLAIN)";
+        BG_EXEC.execute(new Runnable() {
+            @Override
+            public void run() {
+                long now = System.currentTimeMillis();
+                String pkg = appCtx.getPackageName();
+                String idKey = EventRules.canonicalIdentityNoti(
+                        pkg, "naru_welcome", "Naru", now, "welcome-" + now);
+                final boolean added = OutboxStore.get(appCtx).enqueueBuiltEvent(
+                        appCtx,
+                        now,
+                        "noti",
+                        pkg,
+                        "Naru",
+                        "naru_welcome",
+                        "status",
+                        "naru_welcome",
+                        "Naru",
+                        L.t("Naru 환영 테스트 " + modeLabel, "Naru Welcome Test " + modeLabel),
+                        L.t("설정이 저장되어 전송 대기열에 추가되었습니다 " + modeLabel + " (", "Setup queued for sync " + modeLabel + " (")
+                                + UiKit.formatDateTime(now) + ")",
+                        "system",
+                        idKey,
+                        null);
+                Config.setAiPairingConfirmed(appCtx, true);
+                Config.setOnboardingCompleted(appCtx, true);
+                SinkDispatcher.syncNow(appCtx);
+                MAIN_HANDLER.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isAlive(c)) {
+                            return;
+                        }
+                        host.toast(added
+                                ? L.t("환영 이벤트를 대기열에 넣고 동기화를 시작했습니다 " + modeLabel + ".", "Queued welcome event " + modeLabel + " and started sync.")
+                                : L.t("환영 이벤트 추가에 실패했습니다.", "Failed to queue welcome event."));
+                        if (onDone != null) {
+                            onDone.run();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    static LinearLayout makePromptPreviewWell(Context c, NaruTheme t, String promptText, int maxHeightDp) {
+        LinearLayout well = t.makeWell(c, 12, 10);
+        ScrollView sv = new ScrollView(c);
+        sv.setVerticalScrollBarEnabled(true);
+        sv.setNestedScrollingEnabled(true);
+        TextView tv = new TextView(c);
+        tv.setText(promptText);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tv.setTextColor(t.textSecondary);
+        tv.setLineSpacing(0f, 1.3f);
+        tv.setTextIsSelectable(true);
+        sv.addView(tv, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(c, maxHeightDp));
+        well.addView(sv, svLp);
+        return well;
+    }
+
+    static List<String> discoverCustomTags(Context c) {
+        Set<String> found = new LinkedHashSet<String>();
+        try {
+            List<OutboxStore.TagOverrideRow> rows = OutboxStore.get(c).listTagOverrides();
+            for (int i = 0; i < rows.size(); i++) {
+                String tag = rows.get(i).tag == null ? "" : rows.get(i).tag.trim();
+                if (isCustomTag(tag)) {
+                    found.add(tag);
+                }
+            }
+        } catch (Exception ignored) {
+            // Best-effort read of custom tags.
+        }
+        List<String> sorted = new ArrayList<String>(found);
+        Collections.sort(sorted);
+        return sorted;
+    }
+
+    private static boolean isCustomTag(String tag) {
+        if (tag == null || tag.isEmpty()) {
+            return false;
+        }
+        if ("unclassified".equals(tag) || EventRules.DEFAULT_TAGS.contains(tag)) {
+            return false;
+        }
+        return CUSTOM_TAG_PATTERN.matcher(tag).matches();
     }
 
     private static LinearLayout buildSyncHealthBannerSlot(
@@ -297,7 +616,7 @@ final class SettingsTab {
                 } else if (chosenAction == 3) {
                     host.startOneDrivePkceFlow();
                 } else if (chosenAction == 4) {
-                    host.launchNotificationListenerSettings();
+                    openNotificationAccessWithFallback(c, host);
                 } else if (chosenAction == 5) {
                     host.launchSafTreePicker();
                 } else {
@@ -334,9 +653,20 @@ final class SettingsTab {
         head.addView(dot, dLp);
 
         TextView statusTitle = new TextView(c);
-        statusTitle.setText(active ? L.t("수집·전송 활성", "Capture & Sync Active") : L.t("전체 일시정지됨", "Paused"));
+        long pauseUntil = !active ? Config.pauseUntilMs(c) : 0L;
+        long nowMs = System.currentTimeMillis();
+        if (active) {
+            statusTitle.setText(L.t("수집·전송 활성", "Capture & Sync Active"));
+        } else if (pauseUntil > nowMs) {
+            String hhmm = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                    .format(new java.util.Date(pauseUntil));
+            statusTitle.setText(L.t("일시정지됨 · " + hhmm + " 자동 재개", "Paused · auto-resumes " + hhmm));
+        } else {
+            statusTitle.setText(L.t("전체 일시정지됨", "Paused"));
+        }
         statusTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         statusTitle.setTypeface(null, Typeface.BOLD);
+        statusTitle.setFontFeatureSettings("tnum");
         statusTitle.setLetterSpacing(-0.015f);
         statusTitle.setTextColor(active ? t.text : t.warn);
         head.addView(statusTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -360,6 +690,16 @@ final class SettingsTab {
         vhLp.topMargin = UiKit.dp(c, 4);
         card.addView(variantHint, vhLp);
 
+        TextView heartbeatTv = new TextView(c);
+        heartbeatTv.setText(buildSyncHeartbeatLine(c, nowMs));
+        heartbeatTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        heartbeatTv.setFontFeatureSettings("tnum");
+        heartbeatTv.setTextColor(t.textSecondary);
+        LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hbLp.topMargin = UiKit.dp(c, 4);
+        card.addView(heartbeatTv, hbLp);
+
         LinearLayout bento = new LinearLayout(c);
         bento.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
@@ -370,6 +710,20 @@ final class SettingsTab {
         final TextView driveNum = addTelemetryTile(c, t, bento, L.t("클라우드 대기", "Cloud Queue"), 0, false, 6);
         final TextView audioNum = addTelemetryTile(c, t, bento, L.t("녹음 대기", "Audio Queue"), 0, false, 6);
         final TextView unclNum = addTelemetryTile(c, t, bento, L.t("미분류", "Unclassified"), 0, false, 0);
+        if (unclNum.getParent() instanceof View) {
+            View unclTile = (View) unclNum.getParent();
+            unclTile.setClickable(true);
+            unclTile.setFocusable(true);
+            unclTile.setMinimumHeight(UiKit.dp(c, 48));
+            unclTile.setContentDescription(L.t("미분류 빠른 교정 탭으로 이동", "Jump to Quick-Fix tab"));
+            unclTile.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    host.openQuickFixTab();
+                }
+            });
+            NaruMotion.attachPressFeedback(unclTile);
+        }
         card.addView(bento, bLp);
 
         final Context appCtx = c.getApplicationContext();
@@ -401,7 +755,7 @@ final class SettingsTab {
                         unclNum.setTextColor(unclCount > 0 ? t.accent : t.text);
                         if (unclNum.getParent() instanceof View) {
                             ((View) unclNum.getParent()).setBackground(NaruTheme.stroked(
-                                    c, t.well, unclCount > 0 ? t.strokeStrong : t.stroke, 12, 1));
+                                    c, t.well, unclCount > 0 ? t.accent : t.stroke, 12, unclCount > 0 ? 1 : 1));
                         }
                         populateSyncHealthBanner(c, t, host, healthBannerSlot, drivePending, failedAudio);
                     }
@@ -422,13 +776,14 @@ final class SettingsTab {
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        boolean next = !Config.enabled(c);
-                        Config.setEnabled(c, next);
-                        BridgeService.refresh(c);
-                        if (next) {
+                        if (Config.enabled(c)) {
+                            showPauseSnoozeDialog(c, host);
+                        } else {
+                            Config.setPausedWithOptionalSnooze(c, false, 0L);
+                            BridgeService.refresh(c);
                             SinkDispatcher.kickAll(c);
+                            host.refreshTab();
                         }
-                        host.refreshTab();
                     }
                 });
         LinearLayout.LayoutParams t1Lp = new LinearLayout.LayoutParams(
@@ -500,7 +855,7 @@ final class SettingsTab {
                             return;
                         }
                         host.toast(added
-                                ? L.t("테스트 알림을 큐에 추가하고 동기화를 시작했습니다.", "Queued test event and started sync.")
+                                ? L.t("테스트 알림을 대기열에 넣고 동기화를 시작했습니다.", "Queued test event and started sync.")
                                 : L.t("테스트 알림 추가에 실패했습니다.", "Failed to queue test event."));
                         host.refreshTab();
                     }
@@ -520,7 +875,7 @@ final class SettingsTab {
         LinearLayout tile = new LinearLayout(c);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setBackground(NaruTheme.stroked(
-                c, t.well, highlight ? t.strokeStrong : t.stroke, 12, 1));
+                c, t.well, highlight ? t.accent : t.stroke, 12, 1));
         tile.setPadding(UiKit.dp(c, 12), UiKit.dp(c, 10), UiKit.dp(c, 12), UiKit.dp(c, 10));
 
         TextView lbl = new TextView(c);
@@ -528,6 +883,7 @@ final class SettingsTab {
         lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         lbl.setTextColor(t.textMuted);
         lbl.setSingleLine(true);
+        lbl.setEllipsize(TextUtils.TruncateAt.END);
         tile.addView(lbl);
 
         TextView num = new TextView(c);
@@ -549,50 +905,78 @@ final class SettingsTab {
         return num;
     }
 
-    private static void addProgressStrip(
-            Context c, NaruTheme t, Host host, LinearLayout parent) {
-        int done = 0;
-        if (host.isNotificationListenerEnabled()) {
-            done++;
-        }
-        if (Config.anyCloudConnected(c)) {
-            done++;
-        }
-        String key = Config.ensureNaruKey(c);
-        if (key != null && key.length() >= 16) {
-            done++;
-        }
+    private static void addReadinessStrip(
+            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+        int done = OnboardingWizard.readinessCount(c, host);
 
         LinearLayout strip = new LinearLayout(c);
         strip.setOrientation(LinearLayout.HORIZONTAL);
         strip.setGravity(Gravity.CENTER_VERTICAL);
-        strip.setBackground(NaruTheme.stroked(c, t.tray, t.stroke, 14, 1));
-        strip.setPadding(UiKit.dp(c, 12), UiKit.dp(c, 9), UiKit.dp(c, 12), UiKit.dp(c, 9));
+        strip.setBackground(NaruTheme.stroked(
+                c, done == 3 ? t.accentSoft : t.tray, done == 3 ? t.accent : t.stroke, 14, 1));
+        strip.setPadding(UiKit.dp(c, 12), UiKit.dp(c, 6), UiKit.dp(c, 6), UiKit.dp(c, 6));
 
-        ImageView iv = new ImageView(c);
-        iv.setImageDrawable(NaruIcons.icon(
-                c, NaruIcons.CHECK_CIRCLE, done == 3 ? t.accent : t.textSecondary));
-        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(UiKit.dp(c, 16), UiKit.dp(c, 16));
-        iLp.rightMargin = UiKit.dp(c, 8);
-        strip.addView(iv, iLp);
+        LinearLayout left = new LinearLayout(c);
+        left.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout topRow = new LinearLayout(c);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        if (done == 3) {
+            View badge = makeCheckBadge(c, t, 18);
+            LinearLayout.LayoutParams biLp = new LinearLayout.LayoutParams(UiKit.dp(c, 18), UiKit.dp(c, 18));
+            biLp.rightMargin = UiKit.dp(c, 8);
+            topRow.addView(badge, biLp);
+        } else {
+            ImageView iv = new ImageView(c);
+            iv.setImageDrawable(NaruIcons.icon(c, NaruIcons.CHECK_CIRCLE, t.textSecondary));
+            iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(UiKit.dp(c, 18), UiKit.dp(c, 18));
+            iLp.rightMargin = UiKit.dp(c, 8);
+            topRow.addView(iv, iLp);
+        }
 
         TextView label = new TextView(c);
         label.setText(L.t("준비 상태 " + done + "/3 완료", "Setup " + done + "/3 Ready"));
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         label.setFontFeatureSettings("tnum");
         label.setTypeface(null, Typeface.BOLD);
-        label.setTextColor(done == 3 ? t.accent : t.textSecondary);
-        strip.addView(label, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        label.setTextColor(done == 3 ? t.accent : t.text);
+        topRow.addView(label);
+        left.addView(topRow);
 
+        LinearLayout barRow = new LinearLayout(c);
+        barRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = UiKit.dp(c, 6);
         for (int i = 0; i < 3; i++) {
             View seg = new View(c);
-            seg.setBackground(NaruTheme.pill(c, i < done ? t.accent : t.stroke, 0));
-            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(UiKit.dp(c, 24), UiKit.dp(c, 4));
+            seg.setBackground(NaruTheme.pill(
+                    c, i < done ? t.accent : t.well, i < done ? 0 : t.textMuted));
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(UiKit.dp(c, 34), UiKit.dp(c, 6));
             if (i < 2) {
-                sLp.rightMargin = UiKit.dp(c, 4);
+                sLp.rightMargin = UiKit.dp(c, 5);
             }
-            strip.addView(seg, sLp);
+            barRow.addView(seg, sLp);
         }
+        left.addView(barRow, brLp);
+
+        strip.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button guideBtn = UiKit.makeCompactPillButton(
+                c, L.t("설정 마법사", "Setup Guide"), done < 3);
+        guideBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                OnboardingWizard.show(c, host);
+            }
+        });
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        gLp.leftMargin = UiKit.dp(c, 8);
+        strip.addView(guideBtn, gLp);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -600,135 +984,73 @@ final class SettingsTab {
         parent.addView(strip, lp);
     }
 
-    private static void addOnboardingStep1Card(
-            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
-        LinearLayout card = UiKit.makeCard(c, parent);
-        UiKit.addCardTitle(c, card, L.t("1단계 · 권한 설정", "Step 1 · Permissions"), NaruIcons.icon(c, NaruIcons.SHIELD, t.accent));
-
-        boolean notiListenerOk = host.isNotificationListenerEnabled();
-        UiKit.addPermissionRow(c, card,
-                L.t("알림 접근 권한", "Notification Access"),
-                notiListenerOk ? L.t("허용됨", "Granted") : L.t("필요 (수집 핵심)", "Required"),
-                notiListenerOk,
-                notiListenerOk ? L.t("설정", "Manage") : L.t("설정 열기", "Grant"),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        host.launchNotificationListenerSettings();
-                    }
-                });
-
-        boolean batteryOk = host.isBatteryOptimizationIgnored();
-        UiKit.addPermissionRow(c, card,
-                L.t("배터리 최적화 예외", "Battery Unrestricted"),
-                batteryOk ? L.t("허용됨", "Granted") : L.t("권장 (백그라운드 유지)", "Recommended"),
-                batteryOk,
-                batteryOk ? L.t("확인", "Check") : L.t("예외 허용", "Allow"),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        host.requestBatteryExemption();
-                    }
-                });
-
-        Button oneUiBatBtn = UiKit.makeActionButton(c, L.t("OneUI 배터리 설정 열기", "Open Battery Settings"), false);
-        LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(
+    private static void addCloudStorageSection(
+            Context c, NaruTheme t, Host host, LinearLayout parent) {
+        TextView hdr = new TextView(c);
+        hdr.setText(L.t("클라우드 저장소 (1개 이상 선택)", "Cloud Storage (pick one or more)"));
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        hdr.setTypeface(null, Typeface.BOLD);
+        hdr.setTextColor(t.textSecondary);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        obLp.bottomMargin = UiKit.dp(c, 8);
-        oneUiBatBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                openOneUiBatterySettings(c, host);
-            }
-        });
-        card.addView(oneUiBatBtn, obLp);
+        hLp.topMargin = UiKit.dp(c, 2);
+        hLp.bottomMargin = UiKit.dp(c, 8);
+        parent.addView(hdr, hLp);
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            boolean postNotiOk = c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                    == PackageManager.PERMISSION_GRANTED;
-            UiKit.addPermissionRow(c, card,
-                    L.t("상태 알림 권한 (Android 13+)", "Status Notifications (Android 13+)"),
-                    postNotiOk ? L.t("허용됨", "Granted") : L.t("필요", "Required"),
-                    postNotiOk,
-                    postNotiOk ? L.t("확인", "Check") : L.t("권한 요청", "Allow"),
-                    new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            host.requestPostNotificationsPermission();
-                        }
-                    });
-        }
+        addGoogleDriveCard(c, t, host, parent);
+        addOneDriveCard(c, t, host, parent);
+        addWebDavCard(c, t, host, parent);
+    }
 
-        if (Config.isFullVariant(c)) {
-            boolean smsPermOk = c.checkSelfPermission(Manifest.permission.RECEIVE_SMS)
-                    == PackageManager.PERMISSION_GRANTED;
-            UiKit.addPermissionRow(c, card,
-                    L.t("SMS 수신 권한 (full 전용)", "SMS Permission (Full only)"),
-                    smsPermOk ? L.t("허용됨", "Granted") : L.t("선택", "Optional"),
-                    smsPermOk,
-                    smsPermOk ? L.t("확인", "Check") : L.t("SMS 권한", "Grant"),
-                    new View.OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            host.requestSmsPermission();
-                        }
-                    });
-
-            UiKit.addSwitchRow(c, card, L.t("SMS 수집 사용", "Capture SMS"), Config.rawSmsEnabled(c), true,
-                    new CompoundButton.OnCheckedChangeListener() {
-                        @Override
-                        public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                            Config.setSmsEnabled(c, isChecked);
-                        }
-                    });
-        }
-
-        UiKit.addSwitchRow(c, card, L.t("앱 알림 수집 사용", "Capture App Notifications"), Config.notiEnabled(c), true,
-                new CompoundButton.OnCheckedChangeListener() {
+    private static void addGoogleDriveCard(
+            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+        boolean connected = Config.isDriveConnected(c);
+        boolean paused = Config.drivePaused(c);
+        LinearLayout card = makeCloudCard(c, t, parent, connected && !paused);
+        String badge = connected
+                ? (paused ? L.t("일시정지", "PAUSED") : L.t("연결됨", "LINKED"))
+                : L.t("미연결", "SETUP");
+        LinearLayout body = UiKit.addCollapsibleHeader(
+                c,
+                card,
+                L.t("Google Drive", "Google Drive"),
+                NaruIcons.icon(c, NaruIcons.FOLDER, connected && !paused ? t.accent : t.textSecondary),
+                badge,
+                connected && !paused,
+                gdriveExpanded,
+                new UiKit.BoolCallback() {
                     @Override
-                    public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                        Config.setNotiEnabled(c, isChecked);
+                    public void onChanged(boolean next) {
+                        gdriveExpanded = next;
                     }
                 });
+
+        populateGoogleDrivePanel(c, t, host, body, true);
     }
 
-    private static void openOneUiBatterySettings(Context c, Host host) {
-        Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-        details.setData(Uri.parse("package:" + c.getPackageName()));
-        try {
-            c.startActivity(details);
-            return;
-        } catch (ActivityNotFoundException ignored) {
-            // Fall through to general battery optimization settings.
-        }
-        try {
-            c.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
-        } catch (ActivityNotFoundException e) {
-            host.toast(L.t("배터리 설정 화면을 열 수 없습니다.", "Could not open battery settings."));
-        }
-    }
-
-    private static void addOnboardingStep2Card(
-            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
-        LinearLayout card = UiKit.makeCard(c, parent);
+    static void populateGoogleDrivePanel(
+            final Context c,
+            NaruTheme t,
+            final Host host,
+            LinearLayout container,
+            boolean isSettingsTab) {
         boolean connected = Config.isDriveConnected(c);
+        boolean paused = Config.drivePaused(c);
         String email = Config.driveEmail(c);
         String rootId = Config.driveRootFolderId(c);
-
-        UiKit.addCardTitle(c, card, L.t("2단계 · Google Drive 연결 (PKCE)", "Step 2 · Google Drive (PKCE)"), NaruIcons.icon(c, NaruIcons.FOLDER, t.accent));
-
         final boolean builtInOfficial = Config.hasBuiltInClientId() && Config.customClientId(c).isEmpty();
-        final boolean showAdvanced = !builtInOfficial || oauthAdvancedExpanded;
+        final boolean showAdvanced = !builtInOfficial
+                || (isSettingsTab ? oauthAdvancedExpanded : OnboardingWizard.isGdriveAdvExpanded());
 
         if (builtInOfficial) {
             TextView builtInTv = new TextView(c);
             builtInTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             builtInTv.setTextColor(t.accent);
-            builtInTv.setText(L.t("공식 Google OAuth 클라이언트 내장됨 — 추가 입력 없이 바로 연결할 수 있습니다.", "Built-in official Google OAuth client — connect directly with no extra setup."));
+            builtInTv.setText(L.t("공식 Google OAuth 클라이언트 내장됨. 추가 입력 없이 바로 연결할 수 있습니다.", "Built-in official Google OAuth client. Connect directly with no extra setup."));
             LinearLayout.LayoutParams biLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            biLp.bottomMargin = UiKit.dp(c, 10);
-            card.addView(builtInTv, biLp);
+            biLp.bottomMargin = UiKit.dp(c, 8);
+            container.addView(builtInTv, biLp);
         }
 
         LinearLayout targetWell = t.makeWell(c, 12, 10);
@@ -736,12 +1058,19 @@ final class SettingsTab {
         pathRow.setOrientation(LinearLayout.HORIZONTAL);
         pathRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        ImageView folderIv = new ImageView(c);
-        folderIv.setImageDrawable(NaruIcons.icon(c, NaruIcons.FOLDER, connected ? t.accent : t.textMuted));
-        folderIv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(UiKit.dp(c, 16), UiKit.dp(c, 16));
-        fLp.rightMargin = UiKit.dp(c, 8);
-        pathRow.addView(folderIv, fLp);
+        if (connected && !paused) {
+            View check = makeCheckBadge(c, t, 18);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(UiKit.dp(c, 18), UiKit.dp(c, 18));
+            fLp.rightMargin = UiKit.dp(c, 8);
+            pathRow.addView(check, fLp);
+        } else {
+            ImageView folderIv = new ImageView(c);
+            folderIv.setImageDrawable(NaruIcons.icon(c, NaruIcons.FOLDER, t.textMuted));
+            folderIv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(UiKit.dp(c, 16), UiKit.dp(c, 16));
+            fLp.rightMargin = UiKit.dp(c, 8);
+            pathRow.addView(folderIv, fLp);
+        }
 
         TextView pathTv = new TextView(c);
         pathTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -750,27 +1079,19 @@ final class SettingsTab {
         pathTv.setSingleLine(true);
         pathTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         pathTv.setText("Naru_Archive/" + (rootId.isEmpty() ? "" : " (" + UiKit.shortenId(rootId) + ")"));
-        LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        ptLp.rightMargin = UiKit.dp(c, 8);
-        pathRow.addView(pathTv, ptLp);
-
-        pathRow.addView(t.makeMonoBadge(
-                c,
-                connected ? (Config.drivePaused(c) ? "PAUSED" : "LINKED") : "TARGET",
-                connected ? t.accentSoft : t.elevated,
-                connected ? t.accent : t.textMuted,
-                connected ? t.strokeStrong : t.stroke));
+        pathRow.addView(pathTv, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         targetWell.addView(pathRow);
 
         TextView statusTv = new TextView(c);
         statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         statusTv.setTextColor(connected ? t.accent : t.textMuted);
         if (connected) {
-            statusTv.setText(L.t("연결됨: ", "Connected: ") + (email.isEmpty() ? L.t("(계정 이메일 확인 중)", "(checking email)") : email)
-                    + (Config.drivePaused(c) ? L.t(" · 일시정지됨", " · paused") : L.t(" · 자동 동기화 활성", " · auto-sync on")));
+            statusTv.setText(L.t("연결됨: ", "Connected: ")
+                    + (email.isEmpty() ? L.t("(계정 이메일 확인 중)", "(checking email)") : email)
+                    + (paused ? L.t(" · 일시정지됨", " · paused") : L.t(" · 자동 동기화 활성", " · auto-sync on")));
         } else {
-            statusTv.setText(L.t("미연결 · drive.file 최소 권한(OAuth 2.0 PKCE)으로 Naru_Archive/에만 접근합니다.", "Not connected · minimal drive.file PKCE scope (Naru_Archive/ only)."));
+            statusTv.setText(L.t("drive.file 최소 권한(OAuth 2.0 PKCE)으로 Naru_Archive/에만 접근합니다.", "Minimal drive.file PKCE scope (Naru_Archive/ only)."));
         }
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -780,21 +1101,21 @@ final class SettingsTab {
         LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         wLp.bottomMargin = UiKit.dp(c, 10);
-        card.addView(targetWell, wLp);
+        container.addView(targetWell, wLp);
 
         final EditText cidInput = makeStyledInput(c, t, "xxxx.apps.googleusercontent.com",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
                 draftClientId != null ? draftClientId : Config.customClientId(c));
         watchDraft(cidInput, 0);
 
-        final EditText secretInput = makeStyledInput(c, t, L.t("(선택 사항 · 비워두면 PKCE 전용)", "(Optional · leave blank for PKCE)"),
+        final EditText secretInput = makeStyledInput(c, t, L.t("(선택 사항, 비워두면 PKCE 전용)", "(Optional, leave blank for PKCE)"),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
                 draftClientSecret != null ? draftClientSecret : Config.customClientSecret(c));
         watchDraft(secretInput, 1);
 
         LinearLayout connectBtn = t.makePillCta(
                 c,
-                connected ? L.t("Drive 재연결", "Reconnect Drive") : L.t("Google Drive 연결", "Connect Google Drive"),
+                connected ? L.t("Google Drive 재연결", "Reconnect Google Drive") : L.t("Google Drive 연결", "Connect Google Drive"),
                 true,
                 null,
                 NaruIcons.icon(c, NaruIcons.ARROW_RIGHT, t.onAccent),
@@ -802,14 +1123,15 @@ final class SettingsTab {
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        if (!builtInOfficial || oauthAdvancedExpanded) {
+                        boolean advNow = isSettingsTab ? oauthAdvancedExpanded : OnboardingWizard.isGdriveAdvExpanded();
+                        if (!builtInOfficial || advNow) {
                             Config.setCustomClientId(c, cidInput.getText().toString());
                             Config.setCustomClientSecret(c, secretInput.getText().toString());
                         }
                         host.startDrivePkceFlow();
                     }
                 });
-        card.addView(connectBtn, new LinearLayout.LayoutParams(
+        container.addView(connectBtn, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         if (connected) {
@@ -820,7 +1142,7 @@ final class SettingsTab {
             srLp.topMargin = UiKit.dp(c, 8);
 
             Button pauseBtn = UiKit.makeActionButton(
-                    c, Config.drivePaused(c) ? L.t("Drive 재개", "Resume Drive") : L.t("Drive 일시정지", "Pause Drive"), false);
+                    c, paused ? L.t("Drive 재개", "Resume Drive") : L.t("Drive 일시정지", "Pause Drive"), false);
             pauseBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -847,22 +1169,15 @@ final class SettingsTab {
             });
             subRow.addView(discBtn, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-            card.addView(subRow, srLp);
+            container.addView(subRow, srLp);
         }
 
         if (builtInOfficial) {
-            View div = new View(c);
-            div.setBackgroundColor(t.stroke);
-            LinearLayout.LayoutParams dvLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(c, 1));
-            dvLp.topMargin = UiKit.dp(c, 10);
-            dvLp.bottomMargin = UiKit.dp(c, 2);
-            card.addView(div, dvLp);
-
+            addSubtleDivider(c, t, container);
             LinearLayout advBody = UiKit.addCollapsibleHeader(
                     c,
-                    card,
-                    L.t("고급: 커스텀 OAuth 클라이언트 설정 (자가 빌드용)", "Advanced: Custom OAuth Client (Self-Build)"),
+                    container,
+                    L.t("고급 설정 (커스텀 OAuth 클라이언트)", "Advanced (Custom OAuth Client)"),
                     null,
                     null,
                     false,
@@ -870,16 +1185,906 @@ final class SettingsTab {
                     new UiKit.BoolCallback() {
                         @Override
                         public void onChanged(boolean next) {
-                            oauthAdvancedExpanded = next;
+                            if (isSettingsTab) {
+                                oauthAdvancedExpanded = next;
+                            } else {
+                                OnboardingWizard.setGdriveAdvExpanded(next);
+                            }
                         }
                     });
             addOAuthAdvancedControls(c, t, advBody, cidInput, secretInput);
         } else {
-            addOAuthAdvancedControls(c, t, card, cidInput, secretInput);
+            addOAuthAdvancedControls(c, t, container, cidInput, secretInput);
         }
     }
 
-    private static EditText makeStyledInput(
+    private static void addOneDriveCard(
+            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+        boolean connected = Config.isOneDriveConnected(c);
+        boolean paused = Config.onedrivePaused(c);
+        LinearLayout card = makeCloudCard(c, t, parent, connected && !paused);
+        LinearLayout body = UiKit.addCollapsibleHeader(
+                c,
+                card,
+                L.t("OneDrive", "OneDrive"),
+                NaruIcons.icon(c, NaruIcons.FOLDER, connected && !paused ? t.accent : t.textSecondary),
+                connected ? (paused ? L.t("일시정지", "PAUSED") : L.t("연결됨", "LINKED")) : L.t("미연결", "SETUP"),
+                connected && !paused,
+                onedriveExpanded,
+                new UiKit.BoolCallback() {
+                    @Override
+                    public void onChanged(boolean next) {
+                        onedriveExpanded = next;
+                    }
+                });
+
+        populateOneDrivePanel(c, t, host, body, true);
+    }
+
+    static void populateOneDrivePanel(
+            final Context c,
+            NaruTheme t,
+            final Host host,
+            LinearLayout container,
+            boolean isSettingsTab) {
+        boolean connected = Config.isOneDriveConnected(c);
+        boolean paused = Config.onedrivePaused(c);
+        boolean builtIn = Config.hasBuiltInOneDriveClientId();
+        boolean hasCustomOverride = !Config.onedriveCustomClientId(c).isEmpty();
+        final boolean showUuidDirectly = !builtIn || hasCustomOverride;
+        final boolean advExpanded = isSettingsTab
+                ? onedriveAdvancedExpanded
+                : OnboardingWizard.isOnedriveAdvExpanded();
+
+        LinearLayout targetWell = t.makeWell(c, 12, 10);
+        LinearLayout pathRow = new LinearLayout(c);
+        pathRow.setOrientation(LinearLayout.HORIZONTAL);
+        pathRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        if (connected && !paused) {
+            View check = makeCheckBadge(c, t, 18);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(UiKit.dp(c, 18), UiKit.dp(c, 18));
+            fLp.rightMargin = UiKit.dp(c, 8);
+            pathRow.addView(check, fLp);
+        } else {
+            ImageView folderIv = new ImageView(c);
+            folderIv.setImageDrawable(NaruIcons.icon(c, NaruIcons.FOLDER, t.textMuted));
+            folderIv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(UiKit.dp(c, 16), UiKit.dp(c, 16));
+            fLp.rightMargin = UiKit.dp(c, 8);
+            pathRow.addView(folderIv, fLp);
+        }
+
+        TextView pathTv = new TextView(c);
+        pathTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        pathTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        pathTv.setTextColor(t.text);
+        pathTv.setSingleLine(true);
+        pathTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        pathTv.setText("Apps/Naru Mobile Bridge/");
+        pathRow.addView(pathTv, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        targetWell.addView(pathRow);
+
+        TextView desc = new TextView(c);
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        desc.setTextColor(connected ? t.accent : t.textMuted);
+        if (connected) {
+            String em = Config.onedriveEmail(c);
+            desc.setText(L.t("연결됨: ", "Connected: ")
+                    + (em.isEmpty() ? L.t("(계정 확인됨)", "(verified)") : em)
+                    + (paused ? L.t(" · 일시정지됨", " · paused") : L.t(" · 자동 동기화 활성", " · auto-sync on")));
+        } else if (builtIn) {
+            desc.setText(L.t("공식 Microsoft 앱 ID 내장됨. 앱 전용 폴더만 접근합니다 (PKCE).", "Built-in Microsoft App ID. AppFolder scope only (PKCE)."));
+        } else {
+            desc.setText(L.t("Azure 앱 등록 후 발급받은 Application (client) ID를 입력하세요.", "Enter your Azure Application (client) ID (AppFolder scope)."));
+        }
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dLp.topMargin = UiKit.dp(c, 6);
+        targetWell.addView(desc, dLp);
+
+        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wLp.bottomMargin = UiKit.dp(c, 10);
+        container.addView(targetWell, wLp);
+
+        final EditText cidInput = makeStyledInput(
+                c, t, "OneDrive Application (client) ID (UUID)",
+                InputType.TYPE_CLASS_TEXT,
+                draftOneDriveClientId != null ? draftOneDriveClientId : Config.onedriveCustomClientId(c));
+        watchDraft(cidInput, 3);
+
+        if (showUuidDirectly) {
+            container.addView(UiKit.makeSmallLabel(c, L.t("OneDrive Application (client) ID (UUID)", "OneDrive Application (client) ID (UUID)")));
+            LinearLayout.LayoutParams ciLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            ciLp.bottomMargin = UiKit.dp(c, 10);
+            container.addView(cidInput, ciLp);
+        }
+
+        LinearLayout connectBtn = t.makePillCta(
+                c,
+                connected ? L.t("OneDrive 재연결", "Reconnect OneDrive") : L.t("OneDrive 연결", "Connect OneDrive"),
+                true,
+                null,
+                NaruIcons.icon(c, NaruIcons.ARROW_RIGHT, t.onAccent),
+                true,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (showUuidDirectly || (isSettingsTab ? onedriveAdvancedExpanded : OnboardingWizard.isOnedriveAdvExpanded())) {
+                            Config.setOnedriveCustomClientId(c, cidInput.getText().toString());
+                        }
+                        host.startOneDrivePkceFlow();
+                    }
+                });
+        container.addView(connectBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        if (connected) {
+            LinearLayout sub = new LinearLayout(c);
+            sub.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = UiKit.dp(c, 8);
+            Button pBtn = UiKit.makeActionButton(
+                    c, paused ? L.t("OneDrive 재개", "Resume OneDrive") : L.t("OneDrive 일시정지", "Pause OneDrive"), false);
+            pBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Config.setOnedrivePaused(c, !paused);
+                    if (paused) {
+                        SinkDispatcher.kickAll(c);
+                    }
+                    host.refreshTab();
+                }
+            });
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            pLp.rightMargin = UiKit.dp(c, 8);
+            sub.addView(pBtn, pLp);
+
+            Button dBtn = UiKit.makeActionButton(c, L.t("해제", "Disconnect"), false, true);
+            dBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Config.disconnectOneDrive(c);
+                    host.onOneDriveDisconnected();
+                    host.refreshTab();
+                }
+            });
+            sub.addView(dBtn, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            container.addView(sub, slp);
+        }
+
+        if (!showUuidDirectly) {
+            addSubtleDivider(c, t, container);
+            LinearLayout advBody = UiKit.addCollapsibleHeader(
+                    c,
+                    container,
+                    L.t("고급 설정 (커스텀 Azure 앱 ID)", "Advanced (Custom Azure App ID)"),
+                    null,
+                    null,
+                    false,
+                    advExpanded,
+                    new UiKit.BoolCallback() {
+                        @Override
+                        public void onChanged(boolean next) {
+                            if (isSettingsTab) {
+                                onedriveAdvancedExpanded = next;
+                            } else {
+                                OnboardingWizard.setOnedriveAdvExpanded(next);
+                            }
+                        }
+                    });
+            advBody.addView(UiKit.makeSmallLabel(
+                    c, L.t("비워 두면 내장된 공식 Microsoft 앱 ID를 사용합니다.", "Leave blank to use the built-in Microsoft App ID.")));
+            advBody.addView(cidInput);
+        }
+    }
+
+    private static void addWebDavCard(
+            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+        boolean configured = Config.webdavEnabled(c) && !Config.webdavUrl(c).isEmpty();
+        boolean active = Config.webdavActive(c);
+        LinearLayout card = makeCloudCard(c, t, parent, active);
+        String badge = active
+                ? L.t("연결됨", "LINKED")
+                : (configured ? L.t("일시정지", "PAUSED") : L.t("미연결", "SETUP"));
+        LinearLayout body = UiKit.addCollapsibleHeader(
+                c,
+                card,
+                L.t("NAS / WebDAV", "NAS / WebDAV"),
+                NaruIcons.icon(c, NaruIcons.FOLDER, active ? t.accent : t.textSecondary),
+                badge,
+                active,
+                webdavExpanded,
+                new UiKit.BoolCallback() {
+                    @Override
+                    public void onChanged(boolean next) {
+                        webdavExpanded = next;
+                    }
+                });
+
+        if (settingsWdDraft == null) {
+            settingsWdDraft = new WebDavDraft(
+                    Config.webdavPreset(c),
+                    Config.webdavUrl(c),
+                    Config.webdavUser(c),
+                    Config.webdavSecret(c));
+        }
+
+        if (configured) {
+            UiKit.addSwitchRow(c, body,
+                    L.t("NAS / WebDAV 동기화 활성", "Enable NAS / WebDAV Sync"),
+                    Config.webdavEnabled(c),
+                    true,
+                    new CompoundButton.OnCheckedChangeListener() {
+                        @Override
+                        public void onCheckedChanged(CompoundButton bv, boolean checked) {
+                            Config.setWebdavEnabled(c, checked);
+                            if (checked) {
+                                SinkDispatcher.kickAll(c);
+                            }
+                            host.refreshTab();
+                        }
+                    });
+        }
+
+        populateWebDavPanel(c, t, host, body, settingsWdDraft, new Runnable() {
+            @Override
+            public void run() {
+                host.refreshTab();
+            }
+        });
+    }
+
+    static void populateWebDavPanel(
+            final Context c,
+            final NaruTheme t,
+            final Host host,
+            LinearLayout container,
+            final WebDavDraft draft,
+            final Runnable onStateChanged) {
+        final String[] presets = WebDavPresets.ALL_PRESETS;
+        String[] presetLabels = new String[presets.length];
+        for (int i = 0; i < presets.length; i++) {
+            presetLabels[i] = WebDavPresets.presetLabel(presets[i]);
+        }
+
+        container.addView(UiKit.makeSmallLabel(c, L.t("1) 서버 프리셋", "1) Server Preset")));
+        final Spinner presetSpinner = t.makeThemedSpinner(
+                c, presetLabels, L.t("WebDAV 프리셋 선택", "Select WebDAV Preset"));
+        presetSpinner.setSelection(WebDavPresets.presetIndex(draft.preset), false);
+        container.addView(presetSpinner);
+
+        final TextView hintTv = new TextView(c);
+        hintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        hintTv.setTextColor(t.textMuted);
+        hintTv.setLineSpacing(0f, 1.25f);
+        hintTv.setText(WebDavPresets.presetHint(draft.preset));
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hLp.topMargin = UiKit.dp(c, 6);
+        hLp.bottomMargin = UiKit.dp(c, 4);
+        container.addView(hintTv, hLp);
+
+        LinearLayout urlHeader = new LinearLayout(c);
+        urlHeader.setOrientation(LinearLayout.HORIZONTAL);
+        urlHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView urlLbl = UiKit.makeSmallLabel(c, L.t("2) HTTPS 서버 주소", "2) HTTPS Server URL"));
+        urlHeader.addView(urlLbl, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button pasteBtn = UiKit.makeCompactPillButton(c, L.t("URL 붙여넣기", "Paste URL"), false);
+        urlHeader.addView(pasteBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams uhLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        uhLp.topMargin = UiKit.dp(c, 4);
+        uhLp.bottomMargin = UiKit.dp(c, 4);
+        container.addView(urlHeader, uhLp);
+
+        final EditText hostInput = makeStyledInput(
+                c, t,
+                WebDavPresets.presetPlaceholder(draft.preset),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
+                draft.host);
+        container.addView(hostInput);
+
+        container.addView(UiKit.makeSmallLabel(c, L.t("3) 아이디 (Basic 인증, Bearer 토큰이면 비움)", "3) Username (leave blank for Bearer token)")));
+        final EditText userInput = makeStyledInput(
+                c, t, L.t("예: alice", "e.g. alice"),
+                InputType.TYPE_CLASS_TEXT,
+                draft.user);
+        container.addView(userInput);
+
+        container.addView(UiKit.makeSmallLabel(c, L.t("4) 앱 비밀번호 또는 Bearer 토큰", "4) App Password or Bearer Token")));
+        final EditText secInput = makeStyledInput(
+                c, t, L.t("기기 내에만 저장됩니다", "Stored on this device only"),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                draft.secret);
+        container.addView(secInput);
+
+        LinearLayout previewWell = t.makeWell(c, 12, 8);
+        TextView previewLbl = new TextView(c);
+        previewLbl.setText(L.t("연결될 HTTPS 경로 미리보기", "Resolved HTTPS Endpoint Preview"));
+        previewLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        previewLbl.setTextColor(t.textMuted);
+        previewWell.addView(previewLbl);
+
+        final TextView previewTv = new TextView(c);
+        previewTv.setTypeface(Typeface.MONOSPACE);
+        previewTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        previewTv.setTextColor(t.accent);
+        previewTv.setSingleLine(true);
+        previewTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        previewTv.setText(WebDavPresets.previewUrl(draft.preset, draft.host, draft.user));
+        previewWell.addView(previewTv);
+
+        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pvLp.topMargin = UiKit.dp(c, 8);
+        container.addView(previewWell, pvLp);
+
+        final TextView feedbackTv = new TextView(c);
+        feedbackTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        feedbackTv.setLineSpacing(0f, 1.25f);
+        feedbackTv.setPadding(UiKit.dp(c, 12), UiKit.dp(c, 9), UiKit.dp(c, 12), UiKit.dp(c, 9));
+        LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fbLp.topMargin = UiKit.dp(c, 8);
+        container.addView(feedbackTv, fbLp);
+        applyWebDavFeedback(c, t, feedbackTv, draft.feedbackText, draft.feedbackError);
+
+        final Runnable updatePreview = new Runnable() {
+            @Override
+            public void run() {
+                draft.host = hostInput.getText().toString();
+                draft.user = userInput.getText().toString();
+                draft.secret = secInput.getText().toString();
+                previewTv.setText(WebDavPresets.previewUrl(draft.preset, draft.host, draft.user));
+                String ph = WebDavPresets.presetPlaceholder(draft.preset);
+                hostInput.setHint(ph);
+                hostInput.setContentDescription(ph);
+                hintTv.setText(WebDavPresets.presetHint(draft.preset));
+            }
+        };
+
+        TextWatcher previewWatcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { updatePreview.run(); }
+        };
+        hostInput.addTextChangedListener(previewWatcher);
+        userInput.addTextChangedListener(previewWatcher);
+        secInput.addTextChangedListener(previewWatcher);
+
+        presetSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parentView, View view, int pos, long id) {
+                draft.preset = presets[pos];
+                updatePreview.run();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parentView) {}
+        });
+
+        pasteBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String raw = readClipboardText(c);
+                if (raw.trim().isEmpty()) {
+                    host.toast(L.t("클립보드에 텍스트가 없습니다.", "Clipboard is empty."));
+                    return;
+                }
+                WebDavPresets.ParsedPaste parsed = WebDavPresets.sanitizePastedUrl(raw);
+                if (parsed.hostOrBaseUrl.isEmpty()) {
+                    host.toast(L.t("유효한 주소를 찾지 못했습니다.", "No valid URL found in clipboard."));
+                    return;
+                }
+                if (!WebDavPresets.PRESET_CUSTOM.equals(parsed.detectedPreset)) {
+                    draft.preset = parsed.detectedPreset;
+                    presetSpinner.setSelection(WebDavPresets.presetIndex(draft.preset), false);
+                }
+                hostInput.setText(parsed.hostOrBaseUrl);
+                if (!parsed.user.isEmpty()) {
+                    userInput.setText(parsed.user);
+                }
+                if (!parsed.secret.isEmpty()) {
+                    secInput.setText(parsed.secret);
+                }
+                if (WebDavPresets.isQuickConnectUrl(parsed.hostOrBaseUrl)) {
+                    WebDavPresets.ErrorInfo qc = WebDavPresets.quickConnectError();
+                    draft.feedbackText = qc.message;
+                    draft.feedbackError = true;
+                } else if (parsed.insecureHttp) {
+                    draft.feedbackText = L.t("붙여 넣은 주소가 http://입니다. 보안상 https:// 주소로 바꿔 주세요.", "Pasted URL uses http://. Change it to https:// before connecting.");
+                    draft.feedbackError = true;
+                } else {
+                    draft.feedbackText = L.t("클립보드 주소를 정리해 입력했습니다.", "Pasted and normalized server details.");
+                    draft.feedbackError = false;
+                }
+                applyWebDavFeedback(c, t, feedbackTv, draft.feedbackText, draft.feedbackError);
+                updatePreview.run();
+            }
+        });
+
+        final Button connectBtn = UiKit.makeActionButton(
+                c,
+                draft.testing ? L.t("연결 확인 중...", "Testing...") : L.t("테스트 및 연결", "Test & Connect"),
+                true);
+        connectBtn.setEnabled(!draft.testing);
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cbLp.topMargin = UiKit.dp(c, 10);
+        connectBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                updatePreview.run();
+                if (WebDavPresets.isQuickConnectUrl(draft.host)) {
+                    WebDavPresets.ErrorInfo qc = WebDavPresets.quickConnectError();
+                    draft.feedbackText = qc.message;
+                    draft.feedbackError = true;
+                    applyWebDavFeedback(c, t, feedbackTv, draft.feedbackText, true);
+                    return;
+                }
+                final String builtUrl = WebDavPresets.buildUrl(draft.preset, draft.host, draft.user);
+                final String cleanUrl;
+                try {
+                    cleanUrl = WebDavClient.validateBaseUrl(builtUrl);
+                } catch (IllegalArgumentException e) {
+                    WebDavPresets.ErrorInfo info = WebDavPresets.classifyError(e, 0);
+                    draft.feedbackText = info.message;
+                    draft.feedbackError = true;
+                    applyWebDavFeedback(c, t, feedbackTv, draft.feedbackText, true);
+                    return;
+                }
+
+                final String userVal = draft.user.trim();
+                final String secretVal = draft.secret;
+                final String presetVal = draft.preset;
+                final Context appCtx = c.getApplicationContext();
+
+                draft.testing = true;
+                draft.feedbackText = L.t("서버 연결 확인 중...", "Checking server connection...");
+                draft.feedbackError = false;
+                connectBtn.setEnabled(false);
+                connectBtn.setText(L.t("연결 확인 중...", "Testing..."));
+                applyWebDavFeedback(c, t, feedbackTv, draft.feedbackText, false);
+
+                BG_EXEC.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            final int code = new WebDavClient().testConnection(
+                                    cleanUrl, WebDavClient.buildAuthHeader(userVal, secretVal));
+                            Config.saveWebdavConfig(appCtx, cleanUrl, userVal, secretVal);
+                            Config.setWebdavPreset(appCtx, presetVal);
+                            Config.setWebdavEnabled(appCtx, true);
+                            SinkDispatcher.kickAll(appCtx);
+                            MAIN_HANDLER.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    draft.testing = false;
+                                    draft.feedbackText = L.t("연결 완료 (HTTP " + code + "). 자동 동기화를 시작했습니다.", "Connected (HTTP " + code + "). Auto-sync enabled.");
+                                    draft.feedbackError = false;
+                                    if (!isAlive(c)) {
+                                        return;
+                                    }
+                                    host.toast(L.t("NAS/WebDAV 연결이 완료되었습니다.", "NAS/WebDAV connected."));
+                                    if (onStateChanged != null) {
+                                        onStateChanged.run();
+                                    }
+                                }
+                            });
+                        } catch (final Exception e) {
+                            final WebDavPresets.ErrorInfo info = WebDavPresets.classifyError(e, 0);
+                            MAIN_HANDLER.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    draft.testing = false;
+                                    draft.feedbackText = info.message;
+                                    draft.feedbackError = true;
+                                    if (!isAlive(c)) {
+                                        return;
+                                    }
+                                    connectBtn.setEnabled(true);
+                                    connectBtn.setText(L.t("테스트 및 연결", "Test & Connect"));
+                                    applyWebDavFeedback(c, t, feedbackTv, draft.feedbackText, true);
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        });
+        container.addView(connectBtn, cbLp);
+
+        if (!Config.webdavUrl(c).isEmpty()) {
+            Button clearBtn = UiKit.makeActionButton(
+                    c, L.t("NAS/WebDAV 설정 초기화", "Reset NAS/WebDAV"), false, true);
+            LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            clLp.topMargin = UiKit.dp(c, 8);
+            clearBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Config.clearWebdav(c);
+                    draft.host = "";
+                    draft.user = "";
+                    draft.secret = "";
+                    draft.feedbackText = "";
+                    draft.feedbackError = false;
+                    host.toast(L.t("NAS/WebDAV 설정을 초기화했습니다.", "NAS/WebDAV settings cleared."));
+                    if (onStateChanged != null) {
+                        onStateChanged.run();
+                    }
+                }
+            });
+            container.addView(clearBtn, clLp);
+        }
+    }
+
+    private static void applyWebDavFeedback(
+            Context c, NaruTheme t, TextView tv, String text, boolean isError) {
+        if (text == null || text.trim().isEmpty()) {
+            tv.setVisibility(View.GONE);
+            return;
+        }
+        tv.setVisibility(View.VISIBLE);
+        tv.setText(text);
+        tv.setTextColor(isError ? t.warn : t.accent);
+        tv.setBackground(NaruTheme.stroked(
+                c,
+                isError ? t.warnSoft : t.accentSoft,
+                isError ? t.warnStroke : t.accent,
+                10,
+                1));
+    }
+
+    private static LinearLayout makeCloudCard(
+            Context c, NaruTheme t, LinearLayout parent, boolean active) {
+        LinearLayout outer = new LinearLayout(c);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackground(NaruTheme.stroked(
+                c, active ? t.accentSoft : t.tray, active ? t.accent : t.stroke, 20, active ? 2 : 1));
+        int bezel = UiKit.dp(c, 4);
+        outer.setPadding(bezel, bezel, bezel, bezel);
+
+        LinearLayout inner = new LinearLayout(c);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        inner.setBackground(NaruTheme.stroked(
+                c, t.card, active ? t.accent : t.stroke, 16, 1));
+        inner.setPadding(UiKit.dp(c, 14), UiKit.dp(c, 14), UiKit.dp(c, 14), UiKit.dp(c, 14));
+        outer.addView(inner, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = UiKit.dp(c, 10);
+        parent.addView(outer, lp);
+        return inner;
+    }
+
+    private static String buildSyncHeartbeatLine(Context c, long nowMs) {
+        List<String> sinks = new ArrayList<String>();
+        if (Config.isDriveConnected(c)) {
+            sinks.add("Drive");
+        }
+        if (Config.isOneDriveConnected(c)) {
+            sinks.add("OneDrive");
+        }
+        if (Config.webdavEnabled(c) && !Config.webdavUrl(c).isEmpty()) {
+            sinks.add("WebDAV");
+        }
+        if (sinks.isEmpty()) {
+            return L.t("연결된 저장소 없음 · 아래 '설정 마법사'로 연결하세요", "No storage linked · tap Setup Guide below");
+        }
+        String joined = TextUtils.join(", ", sinks);
+        long lastOk = Math.max(
+                Config.lastDriveOkMs(c),
+                Math.max(Config.lastOneDriveFlushMs(c), Config.lastWebdavFlushMs(c)));
+        String rel;
+        if (lastOk <= 0L) {
+            rel = L.t("첫 동기화 대기 중", "Waiting for first sync");
+        } else {
+            long diffMin = Math.max(0L, (nowMs - lastOk) / 60_000L);
+            if (diffMin < 1L) {
+                rel = L.t("방금 전 동기화", "Synced just now");
+            } else if (diffMin < 60L) {
+                rel = L.t(diffMin + "분 전 동기화", "Synced " + diffMin + "m ago");
+            } else {
+                long diffH = diffMin / 60L;
+                rel = L.t(diffH + "시간 전 동기화", "Synced " + diffH + "h ago");
+            }
+        }
+        return joined + " · " + rel;
+    }
+
+    private static void showPauseSnoozeDialog(final Context c, final Host host) {
+        NaruTheme.newAlertDialog(c)
+                .setTitle(L.t("수집·전송 일시정지", "Pause Capture & Sync"))
+                .setMessage(L.t("1시간 뒤 자동으로 다시 켜거나, 직접 켤 때까지 멈출 수 있습니다.", "Pause for 1 hour with auto-resume, or until you resume manually."))
+                .setNegativeButton(L.t("취소", "Cancel"), null)
+                .setNeutralButton(L.t("직접 켤 때까지", "Until Resumed"), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        Config.setPausedWithOptionalSnooze(c, true, 0L);
+                        BridgeService.refresh(c);
+                        host.refreshTab();
+                    }
+                })
+                .setPositiveButton(L.t("1시간만 일시정지", "Pause 1 Hour"), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        Config.setPausedWithOptionalSnooze(c, true, System.currentTimeMillis() + 3600_000L);
+                        BridgeService.refresh(c);
+                        host.toast(L.t("1시간 뒤 자동으로 재개됩니다.", "Will auto-resume in 1 hour."));
+                        host.refreshTab();
+                    }
+                })
+                .show();
+    }
+
+    private static void addAiPairingSpotlightCard(
+            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+        LinearLayout card = UiKit.makeCard(c, parent);
+        boolean paired = Config.aiPairingConfirmed(c);
+        boolean keyMismatch = Config.OVR_KEY_MISMATCH.equals(Config.overridesStatus(c));
+        String badge = keyMismatch
+                ? L.t("키 확인", "KEY WARN")
+                : (paired ? L.t("연결됨", "PAIRED") : "ZERO-SECRET");
+        LinearLayout body = UiKit.addCollapsibleHeader(
+                c,
+                card,
+                L.t("AI 비서 연결 & NARU_KEY", "AI Assistant Pairing & NARU_KEY"),
+                NaruIcons.icon(c, NaruIcons.KEY, keyMismatch ? t.warn : t.accent),
+                badge,
+                paired && !keyMismatch,
+                aiPairingExpanded,
+                new UiKit.BoolCallback() {
+                    @Override
+                    public void onChanged(boolean next) {
+                        aiPairingExpanded = next;
+                    }
+                });
+
+        String key = Config.ensureNaruKey(c);
+        String kfp = computeKeyFingerprint(c);
+        LinearLayout vault = t.makeWell(c, 14, 12);
+        TextView keyTv = new TextView(c);
+        keyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        keyTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        keyTv.setFontFeatureSettings("tnum");
+        keyTv.setTextColor(t.accent);
+        keyTv.setText(L.t("활성 키: ", "Active key: ") + UiKit.maskKeyDisplay(key));
+        vault.addView(keyTv);
+
+        if (!kfp.isEmpty()) {
+            TextView fpTv = new TextView(c);
+            fpTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            fpTv.setTypeface(Typeface.MONOSPACE);
+            fpTv.setFontFeatureSettings("tnum");
+            fpTv.setTextColor(t.textMuted);
+            fpTv.setText("kfp " + kfp);
+            LinearLayout.LayoutParams fpLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            fpLp.topMargin = UiKit.dp(c, 4);
+            vault.addView(fpTv, fpLp);
+        }
+        body.addView(vault);
+
+        UiKit.addWarningBanner(c, body,
+                L.t("키를 잃어버리면 기존 암호문을 복호화하거나 복구할 수 없습니다. 비밀키는 아래 안내문에 포함되지 않습니다.", "Naru cannot recover a lost key. Your secret key is never embedded in the prompt below."));
+
+        LinearLayout keyRow = new LinearLayout(c);
+        keyRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams krLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        krLp.topMargin = UiKit.dp(c, 4);
+
+        Button copyBtn = UiKit.makeActionButton(c, L.t("키 복사", "Copy Key"), true, false, 8);
+        copyBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                UiKit.copyNaruKeyToClipboard(c);
+            }
+        });
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp1.rightMargin = UiKit.dp(c, 8);
+        keyRow.addView(copyBtn, lp1);
+
+        Button revealBtn = UiKit.makeActionButton(c, L.t("보기", "Reveal"), false, false, 8);
+        revealBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showRevealKeyDialog(c);
+            }
+        });
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp2.rightMargin = UiKit.dp(c, 8);
+        keyRow.addView(revealBtn, lp2);
+
+        Button importBtn = UiKit.makeActionButton(c, L.t("가져오기", "Import"), false, false, 8);
+        importBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showImportKeyDialog(c, host);
+            }
+        });
+        keyRow.addView(importBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(keyRow, krLp);
+
+        Button genBtn = UiKit.makeActionButton(c, L.t("새 키 생성", "New Key"), false, false, 8);
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        gLp.topMargin = UiKit.dp(c, 8);
+        genBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmRegenerateKey(c, host);
+            }
+        });
+        body.addView(genBtn, gLp);
+
+        addSubtleDivider(c, t, body);
+
+        body.addView(UiKit.makeSmallLabel(
+                c, L.t("AI 비서 연결 안내문 미리보기 (비밀키 미포함)", "AI Setup Prompt Preview (no secret key)")));
+        body.addView(makePromptPreviewWell(c, t, buildAiOnboardingPrompt(c), 128));
+
+        LinearLayout pRow = new LinearLayout(c);
+        pRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pLp.topMargin = UiKit.dp(c, 8);
+
+        Button copyPromptBtn = UiKit.makeActionButton(c, L.t("안내문 복사", "Copy Prompt"), false, false, 8);
+        copyPromptBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copyAiPrompt(c, host);
+                host.refreshTab();
+            }
+        });
+        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        cpLp.rightMargin = UiKit.dp(c, 8);
+        pRow.addView(copyPromptBtn, cpLp);
+
+        Button shareBtn = UiKit.makeActionButton(c, L.t("공유", "Share"), false, false, 8);
+        shareBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shareAiPrompt(c, host);
+                host.refreshTab();
+            }
+        });
+        pRow.addView(shareBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(pRow, pLp);
+    }
+
+    private static void addPermissionsCard(
+            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
+        LinearLayout card = UiKit.makeCard(c, parent);
+        boolean notiListenerOk = host.isNotificationListenerEnabled();
+        LinearLayout body = UiKit.addCollapsibleHeader(
+                c,
+                card,
+                L.t("권한 설정", "Permissions"),
+                NaruIcons.icon(c, NaruIcons.SHIELD, notiListenerOk ? t.accent : t.warn),
+                notiListenerOk ? L.t("허용됨", "OK") : L.t("확인 필요", "ACTION"),
+                notiListenerOk,
+                permissionsExpanded,
+                new UiKit.BoolCallback() {
+                    @Override
+                    public void onChanged(boolean next) {
+                        permissionsExpanded = next;
+                    }
+                });
+
+        UiKit.addPermissionRow(c, body,
+                L.t("알림 접근 권한", "Notification Access"),
+                notiListenerOk ? L.t("허용됨", "Granted") : L.t("필요 (수집 핵심)", "Required"),
+                notiListenerOk,
+                notiListenerOk ? L.t("설정", "Manage") : L.t("설정 열기", "Grant"),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openNotificationAccessWithFallback(c, host);
+                    }
+                });
+
+        if (!notiListenerOk) {
+            Button restrictedBtn = UiKit.makeActionButton(
+                    c, L.t("앱 정보 열기 (제한된 설정 허용)", "Open App Info (Restricted Settings)"), false);
+            LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rbLp.bottomMargin = UiKit.dp(c, 8);
+            restrictedBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openAppInfoSettings(c, host);
+                }
+            });
+            body.addView(restrictedBtn, rbLp);
+        }
+
+        boolean batteryOk = host.isBatteryOptimizationIgnored();
+        UiKit.addPermissionRow(c, body,
+                L.t("배터리 최적화 예외", "Battery Unrestricted"),
+                batteryOk ? L.t("허용됨", "Granted") : L.t("권장 (백그라운드 유지)", "Recommended"),
+                batteryOk,
+                batteryOk ? L.t("확인", "Check") : L.t("예외 허용", "Allow"),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        host.requestBatteryExemption();
+                    }
+                });
+
+        Button oneUiBatBtn = UiKit.makeActionButton(c, L.t("One UI 배터리 설정 열기", "Open One UI Battery Settings"), false);
+        LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        obLp.bottomMargin = UiKit.dp(c, 8);
+        oneUiBatBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openOneUiBatterySettings(c, host);
+            }
+        });
+        body.addView(oneUiBatBtn, obLp);
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            boolean postNotiOk = c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED;
+            UiKit.addPermissionRow(c, body,
+                    L.t("상태 알림 권한 (Android 13+)", "Status Notifications (Android 13+)"),
+                    postNotiOk ? L.t("허용됨", "Granted") : L.t("필요", "Required"),
+                    postNotiOk,
+                    postNotiOk ? L.t("확인", "Check") : L.t("권한 요청", "Allow"),
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            host.requestPostNotificationsPermission();
+                        }
+                    });
+        }
+
+        if (Config.isFullVariant(c)) {
+            boolean smsPermOk = c.checkSelfPermission(Manifest.permission.RECEIVE_SMS)
+                    == PackageManager.PERMISSION_GRANTED;
+            UiKit.addPermissionRow(c, body,
+                    L.t("SMS 수신 권한 (full 전용)", "SMS Permission (Full only)"),
+                    smsPermOk ? L.t("허용됨", "Granted") : L.t("선택", "Optional"),
+                    smsPermOk,
+                    smsPermOk ? L.t("확인", "Check") : L.t("SMS 권한", "Grant"),
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            host.requestSmsPermission();
+                        }
+                    });
+
+            UiKit.addSwitchRow(c, body, L.t("SMS 수집 사용", "Capture SMS"), Config.rawSmsEnabled(c), true,
+                    new CompoundButton.OnCheckedChangeListener() {
+                        @Override
+                        public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                            Config.setSmsEnabled(c, isChecked);
+                        }
+                    });
+        }
+
+        UiKit.addSwitchRow(c, body, L.t("앱 알림 수집 사용", "Capture App Notifications"), Config.notiEnabled(c), true,
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                        Config.setNotiEnabled(c, isChecked);
+                    }
+                });
+    }
+
+    static EditText makeStyledInput(
             Context c, NaruTheme t, String hint, int inputType, String value) {
         EditText et = new EditText(NaruTheme.themedContext(c));
         et.setSingleLine(true);
@@ -896,19 +2101,29 @@ final class SettingsTab {
         return et;
     }
 
+    private static void addSubtleDivider(Context c, NaruTheme t, LinearLayout container) {
+        View div = new View(c);
+        div.setBackgroundColor(t.stroke);
+        LinearLayout.LayoutParams dvLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(c, 1));
+        dvLp.topMargin = UiKit.dp(c, 10);
+        dvLp.bottomMargin = UiKit.dp(c, 4);
+        container.addView(div, dvLp);
+    }
+
     private static void addOAuthAdvancedControls(
             final Context c,
             final NaruTheme t,
             LinearLayout container,
             final EditText cidInput,
             final EditText secretInput) {
-        TextView cidLabel = UiKit.makeSmallLabel(c, L.t("Custom OAuth Client ID (빌드 기본값이 비어 있으면 필수)", "Custom OAuth Client ID (required if built-in is empty)"));
+        TextView cidLabel = UiKit.makeSmallLabel(c, L.t("Custom OAuth Client ID (내장값 없을 때 필수)", "Custom OAuth Client ID (required if built-in is empty)"));
         cidLabel.setLabelFor(View.generateViewId());
         cidInput.setId(cidLabel.getLabelFor());
         container.addView(cidLabel);
         container.addView(cidInput);
 
-        TextView secretLabel = UiKit.makeSmallLabel(c, L.t("선택 OAuth Client Secret (Desktop 클라이언트 요구 시만 · 기기 내 prefs 전용 저장)", "Optional OAuth Client Secret (Desktop only · stored on-device)"));
+        TextView secretLabel = UiKit.makeSmallLabel(c, L.t("선택 OAuth Client Secret (Desktop 클라이언트용)", "Optional OAuth Client Secret (Desktop only)"));
         secretLabel.setLabelFor(View.generateViewId());
         secretInput.setId(secretLabel.getLabelFor());
         container.addView(secretLabel);
@@ -924,13 +2139,13 @@ final class SettingsTab {
         final boolean reverseSupported = isReverseRedirectSupported(c, effectiveCid);
         String reverseLabel = reverseSupported
                 ? "Reverse Client ID (com.googleusercontent.apps.*)"
-                : L.t("Reverse Client ID (이 APK 미지원 · loopback/custom 권장)", "Reverse Client ID (unsupported here · use loopback/custom)");
+                : L.t("Reverse Client ID (미지원, loopback/custom 권장)", "Reverse Client ID (unsupported, use loopback/custom)");
 
         Spinner modeSpinner = t.makeThemedSpinner(
                 c,
                 new String[]{
-                        L.t("로컬 루프백 (Desktop OAuth용 · http://127.0.0.1:<port>/callback)", "Local Loopback (Desktop OAuth · http://127.0.0.1:<port>/callback)"),
-                        L.t("커스텀 스킴 (Android OAuth용 · io.github.nowwcastle.naru:/oauth2redirect)", "Custom Scheme (Android OAuth · io.github.nowwcastle.naru:/oauth2redirect)"),
+                        L.t("로컬 루프백 (Desktop OAuth용)", "Local Loopback (Desktop OAuth)"),
+                        L.t("커스텀 스킴 (Android OAuth용)", "Custom Scheme (Android OAuth)"),
                         reverseLabel
                 },
                 L.t("OAuth 리디렉션 방식 선택", "Select OAuth Redirect Mode"));
@@ -948,8 +2163,7 @@ final class SettingsTab {
         reverseWarn.setTextColor(t.warn);
         reverseWarn.setBackground(NaruTheme.stroked(c, t.warnSoft, t.warnStroke, 10, 1));
         reverseWarn.setPadding(UiKit.dp(c, 10), UiKit.dp(c, 8), UiKit.dp(c, 10), UiKit.dp(c, 8));
-        reverseWarn.setText(
-                L.t("사전 빌드된 APK에는 com.googleusercontent.apps.* 스킴이 등록되어 있지 않습니다. 일반 사용자는 '로컬 루프백(loopback)' 또는 '커스텀 스킴(custom)'을 선택하세요.", "Custom builds without the reverse scheme should use Local Loopback or Custom Scheme."));
+        reverseWarn.setText(L.t("사전 빌드 APK에는 com.googleusercontent.apps.* 스킴이 등록되어 있지 않습니다. 로컬 루프백 또는 커스텀 스킴을 선택하세요.", "Custom builds without the reverse scheme should use Local Loopback or Custom Scheme."));
         boolean showInitWarn = OAuthPkce.REDIRECT_MODE_REVERSE.equals(curMode) && !reverseSupported;
         reverseWarn.setVisibility(showInitWarn ? View.VISIBLE : View.GONE);
 
@@ -978,244 +2192,6 @@ final class SettingsTab {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         warnLp.topMargin = UiKit.dp(c, 6);
         container.addView(reverseWarn, warnLp);
-    }
-
-    private static void addOnboardingStep3Card(
-            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
-        LinearLayout card = UiKit.makeCard(c, parent);
-        UiKit.addCardTitle(c, card, L.t("3단계 · NARU_KEY 암호화 키", "Step 3 · NARU_KEY Encryption Key"), NaruIcons.icon(c, NaruIcons.KEY, t.accent));
-
-        String key = Config.ensureNaruKey(c);
-        LinearLayout vault = t.makeWell(c, 14, 14);
-        TextView keyTv = new TextView(c);
-        keyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        keyTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        keyTv.setFontFeatureSettings("tnum");
-        keyTv.setTextColor(t.accent);
-        keyTv.setText(L.t("활성 키: ", "Active key: ") + UiKit.maskKeyDisplay(key));
-        vault.addView(keyTv);
-        card.addView(vault);
-
-        card.addView(UiKit.makeSmallLabel(
-                c, L.t("이 키는 기기와 개인 AI 환경(NARU_KEY)에만 보관하세요. 분실 시 기존 암호문을 복호화할 수 없습니다.", "Keep this key only on your device and in your AI vault (NARU_KEY). If lost, past encrypted data cannot be recovered.")));
-
-        LinearLayout row = new LinearLayout(c);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rowLp.topMargin = UiKit.dp(c, 8);
-
-        Button copyBtn = UiKit.makeActionButton(c, L.t("키 복사", "Copy Key"), true, false, 8);
-        copyBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                UiKit.copyNaruKeyToClipboard(c);
-            }
-        });
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp1.rightMargin = UiKit.dp(c, 8);
-        row.addView(copyBtn, lp1);
-
-        Button genBtn = UiKit.makeActionButton(c, L.t("새 키 생성", "New Key"), false, false, 8);
-        genBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmRegenerateKey(c, host);
-            }
-        });
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp2.rightMargin = UiKit.dp(c, 8);
-        row.addView(genBtn, lp2);
-
-        Button importBtn = UiKit.makeActionButton(c, L.t("가져오기", "Import"), false, false, 8);
-        importBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showImportKeyDialog(c, host);
-            }
-        });
-        row.addView(importBtn, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        card.addView(row, rowLp);
-
-        Button promptBtn = UiKit.makeActionButton(c, L.t("AI 비서 연결 안내문 복사", "Copy AI Setup Prompt"), false);
-        promptBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("Naru AI Onboarding", buildAiOnboardingPrompt()));
-                }
-                host.toast(L.t("AI 연결 안내문을 복사했습니다. AI 비서에 붙여 넣어 주세요.", "AI setup prompt copied. Paste it once into your assistant."));
-            }
-        });
-        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        pbLp.topMargin = UiKit.dp(c, 8);
-        card.addView(promptBtn, pbLp);
-
-        card.addView(UiKit.makeSmallLabel(
-                c, L.t("어떤 AI 비서든 처음 한 번만 붙여 넣으면 설명서(AGENTS.md)를 읽고 자동 분류까지 연결합니다. 비밀키는 포함되지 않습니다.", "Paste once into any AI assistant to load AGENTS.md and enable auto-classification. No secret key is included.")));
-    }
-
-    static String buildAiOnboardingPrompt() {
-        return L.aiOnboardingPrompt();
-    }
-
-    private static void addOneDriveSection(
-            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
-        LinearLayout card = UiKit.makeCard(c, parent);
-        boolean connected = Config.isOneDriveConnected(c);
-        boolean paused = Config.onedrivePaused(c);
-        LinearLayout body = UiKit.addCollapsibleHeader(
-                c, card, L.t("OneDrive 연결 (PKCE · 선택)", "OneDrive (PKCE · Optional)"),
-                NaruIcons.icon(c, NaruIcons.FOLDER, connected && !paused ? t.accent : t.textSecondary),
-                connected ? (paused ? "PAUSED" : "LINKED") : "OFF",
-                connected && !paused,
-                onedriveExpanded,
-                next -> onedriveExpanded = next);
-
-        boolean builtIn = Config.hasBuiltInOneDriveClientId();
-        TextView desc = new TextView(c);
-        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        desc.setTextColor(connected ? t.accent : t.textMuted);
-        if (connected) {
-            String em = Config.onedriveEmail(c);
-            desc.setText(L.t("연결됨: ", "Connected: ") + (em.isEmpty() ? L.t("(계정 확인됨)", "(verified)") : em) + (paused ? L.t(" · 일시정지", " · paused") : L.t(" · 자동 동기화 활성", " · auto-sync on")));
-        } else if (builtIn) {
-            desc.setText(L.t("공식 Microsoft 앱 ID 내장됨 · 개인 Microsoft 계정 Apps/Naru_Archive/ 전용 최소 권한(PKCE)", "Built-in Microsoft App ID · personal Microsoft account AppFolder only (PKCE)"));
-        } else {
-            desc.setText(L.t("Azure 앱 등록 후 발급받은 Application (client) ID를 입력하세요. (Apps/Naru_Archive/ 전용)", "Enter your Azure Application (client) ID (AppFolder scope only)."));
-        }
-        body.addView(desc);
-
-        final EditText cidInput = makeStyledInput(c, t, "OneDrive Application (client) ID (UUID)",
-                InputType.TYPE_CLASS_TEXT, Config.onedriveCustomClientId(c));
-        LinearLayout.LayoutParams ciLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ciLp.topMargin = UiKit.dp(c, 8);
-        body.addView(cidInput, ciLp);
-
-        Button connectBtn = UiKit.makeActionButton(c, connected ? L.t("OneDrive 재연결", "Reconnect OneDrive") : L.t("OneDrive 연결", "Connect OneDrive"), !connected);
-        connectBtn.setOnClickListener(v -> {
-            Config.setOnedriveCustomClientId(c, cidInput.getText().toString());
-            host.startOneDrivePkceFlow();
-        });
-        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cbLp.topMargin = UiKit.dp(c, 8);
-        body.addView(connectBtn, cbLp);
-
-        if (connected) {
-            LinearLayout sub = new LinearLayout(c);
-            sub.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            slp.topMargin = UiKit.dp(c, 8);
-            Button pBtn = UiKit.makeActionButton(c, paused ? L.t("OneDrive 재개", "Resume OneDrive") : L.t("OneDrive 일시정지", "Pause OneDrive"), false);
-            pBtn.setOnClickListener(v -> {
-                Config.setOnedrivePaused(c, !paused);
-                if (paused) SinkDispatcher.kickAll(c);
-                host.refreshTab();
-            });
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            pLp.rightMargin = UiKit.dp(c, 8);
-            sub.addView(pBtn, pLp);
-
-            Button dBtn = UiKit.makeActionButton(c, L.t("해제", "Disconnect"), false, true);
-            dBtn.setOnClickListener(v -> {
-                Config.disconnectOneDrive(c);
-                host.onOneDriveDisconnected();
-                host.refreshTab();
-            });
-            sub.addView(dBtn, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-            body.addView(sub, slp);
-        }
-    }
-
-    private static void addWebDavSection(
-            final Context c, NaruTheme t, final Host host, LinearLayout parent) {
-        LinearLayout card = UiKit.makeCard(c, parent);
-        boolean active = Config.webdavActive(c);
-        LinearLayout body = UiKit.addCollapsibleHeader(
-                c, card, L.t("NAS / WebDAV 저장소 (선택)", "NAS / WebDAV (Optional)"),
-                NaruIcons.icon(c, NaruIcons.FOLDER, active ? t.accent : t.textSecondary),
-                active ? "ON" : "OFF",
-                active,
-                webdavExpanded,
-                next -> webdavExpanded = next);
-
-        UiKit.addSwitchRow(c, body, L.t("NAS / WebDAV 동기화 사용 (HTTPS 전용)", "Enable NAS / WebDAV (HTTPS only)"), Config.webdavEnabled(c), true,
-                (bv, checked) -> {
-                    if (checked && Config.webdavUrl(c).isEmpty()) {
-                        host.toast(L.t("먼저 HTTPS 서버 주소를 입력하고 저장하세요.", "Enter and save an HTTPS server URL first."));
-                        Config.setWebdavEnabled(c, false);
-                    } else {
-                        Config.setWebdavEnabled(c, checked);
-                        if (checked) SinkDispatcher.kickAll(c);
-                    }
-                    host.refreshTab();
-                });
-
-        final EditText urlInput = makeStyledInput(c, t, "https://nas.example.com/dav",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, Config.webdavUrl(c));
-        body.addView(UiKit.makeSmallLabel(c, L.t("WebDAV HTTPS 서버 주소 (시놀로지 · Nextcloud · 네트워크 드라이브)", "WebDAV HTTPS URL (Synology, Nextcloud, NAS)")));
-        body.addView(urlInput);
-
-        final EditText userInput = makeStyledInput(c, t, L.t("(선택 · 비우면 Bearer 토큰 사용)", "(Optional · blank for Bearer token)"),
-                InputType.TYPE_CLASS_TEXT, Config.webdavUser(c));
-        body.addView(UiKit.makeSmallLabel(c, L.t("아이디 (Basic 인증용 · 선택)", "Username (Basic auth · optional)")));
-        body.addView(userInput);
-
-        final EditText secInput = makeStyledInput(c, t, L.t("앱 비밀번호 또는 Bearer 토큰", "App password or Bearer token"),
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, Config.webdavSecret(c));
-        body.addView(UiKit.makeSmallLabel(c, L.t("비밀번호 또는 토큰 (기기 내 전용 저장)", "Password or token (stored on-device)")));
-        body.addView(secInput);
-
-        LinearLayout row = new LinearLayout(c);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rLp.topMargin = UiKit.dp(c, 8);
-
-        Button testBtn = UiKit.makeActionButton(c, L.t("연결 테스트", "Test Connection"), false);
-        testBtn.setOnClickListener(v -> host.testWebDavConnection(
-                urlInput.getText().toString(), userInput.getText().toString(), secInput.getText().toString()));
-        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        tLp.rightMargin = UiKit.dp(c, 8);
-        row.addView(testBtn, tLp);
-
-        Button saveBtn = UiKit.makeActionButton(c, L.t("저장", "Save"), true);
-        saveBtn.setOnClickListener(v -> {
-            try {
-                Config.saveWebdavConfig(c, urlInput.getText().toString(),
-                        userInput.getText().toString(), secInput.getText().toString());
-                Config.setWebdavEnabled(c, true);
-                SinkDispatcher.kickAll(c);
-                host.toast(L.t("NAS/WebDAV 설정을 저장하고 동기화를 시작했습니다.", "NAS/WebDAV saved and sync started."));
-                host.refreshTab();
-            } catch (IllegalArgumentException e) {
-                host.toast(L.t("저장 실패: ", "Save failed: ") + e.getMessage());
-            }
-        });
-        row.addView(saveBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        body.addView(row, rLp);
-
-        if (!Config.webdavUrl(c).isEmpty()) {
-            Button clearBtn = UiKit.makeActionButton(c, L.t("NAS/WebDAV 설정 초기화", "Reset NAS/WebDAV"), false, true);
-            LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            clLp.topMargin = UiKit.dp(c, 8);
-            clearBtn.setOnClickListener(v -> {
-                Config.clearWebdav(c);
-                host.toast(L.t("NAS/WebDAV 설정을 지웠습니다.", "NAS/WebDAV settings cleared."));
-                host.refreshTab();
-            });
-            body.addView(clearBtn, clLp);
-        }
     }
 
     private static void addSafSection(
@@ -1256,7 +2232,7 @@ final class SettingsTab {
 
         if (!treeUri.isEmpty() && !SafAudioCollector.hasPersistedSafPermission(c, treeUri)) {
             UiKit.addWarningBanner(c, body,
-                    L.t("SAF 폴더 읽기 권한이 시스템에서 해제되었습니다. '녹음 폴더 선택 (SAF)'으로 권한을 다시 부여하세요.", "Folder read permission was revoked. Re-select the recording folder."));
+                    L.t("SAF 폴더 읽기 권한이 시스템에서 해제되었습니다. 녹음 폴더를 다시 선택하세요.", "Folder read permission was revoked. Re-select the recording folder."));
         }
 
         LinearLayout infoWell = t.makeWell(c, 12, 10);
@@ -1268,7 +2244,7 @@ final class SettingsTab {
             info.setText(L.t("선택된 폴더 없음 (선택한 폴더의 신규 녹음만 단방향 업로드)", "No folder selected (one-way backup for new recordings only)"));
         } else {
             info.setText(L.t("폴더: ", "Folder: ") + (label.isEmpty() ? treeUri : label)
-                    + L.t("\n기준 시각: ", "\nSince: ") + UiKit.formatDateTime(sinceMs) + L.t(" 이후 파일", "")
+                    + L.t("\n기준 시각: ", "\nSince: ") + UiKit.formatDateTime(sinceMs)
                     + L.t("\n업로드 대기: -", "\nPending: -"));
             final Context appCtx = c.getApplicationContext();
             BG_EXEC.execute(new Runnable() {
@@ -1282,7 +2258,7 @@ final class SettingsTab {
                                 return;
                             }
                             info.setText(L.t("폴더: ", "Folder: ") + (label.isEmpty() ? treeUri : label)
-                                    + L.t("\n기준 시각: ", "\nSince: ") + UiKit.formatDateTime(sinceMs) + L.t(" 이후 파일", "")
+                                    + L.t("\n기준 시각: ", "\nSince: ") + UiKit.formatDateTime(sinceMs)
                                     + L.t("\n업로드 대기: " + pendingAudio + "건", "\nPending: " + pendingAudio));
                         }
                     });
@@ -1327,7 +2303,7 @@ final class SettingsTab {
 
         if (!encText) {
             UiKit.addWarningBanner(c, body,
-                    L.t("평문 모드 활성화됨: Drive JSONL에 평문(마스킹 강제)으로 저장됩니다. 민감정보 마스킹이 강제 잠금됩니다.", "Plaintext mode active: logs stored unencrypted with mandatory masking locked ON."));
+                    L.t("평문 모드 활성화됨: 클라우드에 평문(마스킹 강제)으로 저장됩니다. 민감정보 마스킹이 잠금 상태입니다.", "Plaintext mode active: logs stored unencrypted with mandatory masking locked ON."));
         }
 
         UiKit.addSwitchRow(c, body, L.t("텍스트 암호화 (AES-256-GCM)", "Encrypt Text Logs (AES-256-GCM)"), encText, true,
@@ -1418,6 +2394,9 @@ final class SettingsTab {
                                     MAIN_HANDLER.post(new Runnable() {
                                         @Override
                                         public void run() {
+                                            if (!isAlive(c)) {
+                                                return;
+                                            }
                                             buttonView.setEnabled(true);
                                             host.refreshTab();
                                         }
@@ -1435,7 +2414,7 @@ final class SettingsTab {
                     }
                 });
 
-        body.addView(UiKit.makeSmallLabel(c, L.t("프리셋 (5–10초 요약 묶음)", "Preset (5–10s batching)")));
+        body.addView(UiKit.makeSmallLabel(c, L.t("프리셋 (5-10초 요약 묶음)", "Preset (5-10s batching)")));
         final WebhookClient.WebhookPreset[] presets = new WebhookClient.WebhookPreset[]{
                 WebhookClient.WebhookPreset.STANDARD,
                 WebhookClient.WebhookPreset.DISCORD,
@@ -1519,7 +2498,7 @@ final class SettingsTab {
                     host.toast(L.t("웹훅 URL 저장됨", "Webhook URL saved"));
                     SinkDispatcher.kickAll(c);
                 } catch (IllegalArgumentException e) {
-                    String msg = koreanWebhookError(e.getMessage());
+                    String msg = localizedWebhookError(e.getMessage());
                     urlErrBanner.setText(msg);
                     urlErrBanner.setVisibility(View.VISIBLE);
                     host.toast(msg);
@@ -1543,7 +2522,7 @@ final class SettingsTab {
                     urlErrBanner.setVisibility(View.GONE);
                     host.sendTestWebhook(validated);
                 } catch (IllegalArgumentException e) {
-                    String msg = koreanWebhookError(e.getMessage());
+                    String msg = localizedWebhookError(e.getMessage());
                     urlErrBanner.setText(msg);
                     urlErrBanner.setVisibility(View.VISIBLE);
                     host.toast(msg);
@@ -1561,7 +2540,7 @@ final class SettingsTab {
         addWebhookAppCheckboxes(c, t, host, body);
     }
 
-    private static String koreanWebhookError(String raw) {
+    private static String localizedWebhookError(String raw) {
         if (raw == null) {
             return L.t("유효하지 않은 웹훅 URL입니다.", "Invalid webhook URL.");
         }
@@ -1585,6 +2564,16 @@ final class SettingsTab {
         List<String> tags = new ArrayList<String>(EventRules.DEFAULT_TAGS);
         tags.remove("ignore");
         tags.add("unclassified");
+
+        Set<String> customSet = new LinkedHashSet<String>(discoverCustomTags(c));
+        for (String saved : selected) {
+            if (isCustomTag(saved)) {
+                customSet.add(saved);
+            }
+        }
+        List<String> customSorted = new ArrayList<String>(customSet);
+        Collections.sort(customSorted);
+        tags.addAll(customSorted);
 
         LinearLayout grid = new LinearLayout(c);
         grid.setOrientation(LinearLayout.VERTICAL);
@@ -1648,6 +2637,9 @@ final class SettingsTab {
                 MAIN_HANDLER.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (!isAlive(c)) {
+                            return;
+                        }
                         listHost.removeAllViews();
                         if (candidates.isEmpty()) {
                             listHost.addView(UiKit.makeSmallLabel(
@@ -1712,14 +2704,14 @@ final class SettingsTab {
                     public void run() {
                         final String json = Config.buildHealthJson(appCtx, OutboxStore.get(appCtx));
                         MAIN_HANDLER.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (!isAlive(c)) {
-                                return;
+                            @Override
+                            public void run() {
+                                if (!isAlive(c)) {
+                                    return;
+                                }
+                                copyPlainText(c, "naru_health", json);
+                                host.toast(L.t("상태 진단 JSON을 클립보드에 복사했습니다.", "Diagnostic JSON copied to clipboard."));
                             }
-                            copyPlainText(c, "naru_health", json);
-                            host.toast(L.t("상태 진단 JSON을 클립보드에 복사했습니다.", "Diagnostic JSON copied to clipboard."));
-                        }
                         });
                     }
                 });
@@ -1729,7 +2721,7 @@ final class SettingsTab {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         card.addView(UiKit.makeSmallLabel(
-                c, L.t("비밀값(OAuth 토큰·NARU_KEY·웹훅 URL)을 제외한 설정과 직접 규칙만 JSON으로 내보냅니다.", "Exports non-secret settings and local rules as JSON (no tokens, keys, or URLs).")));
+                c, L.t("비밀값(OAuth 토큰, NARU_KEY, 웹훅 URL)을 제외한 설정과 직접 규칙만 JSON으로 내보냅니다.", "Exports non-secret settings and local rules as JSON (no tokens, keys, or URLs).")));
 
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1787,6 +2779,7 @@ final class SettingsTab {
                         NaruTheme.newAlertDialog(c)
                                 .setTitle(L.t("설정·규칙 JSON (복사됨)", "Settings & Rules JSON (copied)"))
                                 .setView(viewer)
+                                .setNegativeButton(L.t("닫기", "Close"), null)
                                 .setPositiveButton(L.t("다시 복사", "Copy Again"), new DialogInterface.OnClickListener() {
                                     @Override
                                     public void onClick(DialogInterface dialog, int which) {
@@ -1794,7 +2787,6 @@ final class SettingsTab {
                                         host.toast(L.t("설정·규칙 JSON을 클립보드에 복사했습니다.", "Settings & rules JSON copied."));
                                     }
                                 })
-                                .setNegativeButton(L.t("닫기", "Close"), null)
                                 .show();
                     }
                 });
@@ -1819,6 +2811,7 @@ final class SettingsTab {
         NaruTheme.newAlertDialog(c)
                 .setTitle(L.t("설정·규칙 가져오기 (JSON)", "Import Settings & Rules (JSON)"))
                 .setView(input)
+                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .setPositiveButton(L.t("가져오기", "Import"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -1855,7 +2848,6 @@ final class SettingsTab {
                         });
                     }
                 })
-                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .show();
     }
 
@@ -1870,6 +2862,7 @@ final class SettingsTab {
         NaruTheme.newAlertDialog(c)
                 .setTitle(L.t("Google Drive 연결 해제", "Disconnect Google Drive"))
                 .setMessage(L.t("기기 내 OAuth 연결 토큰을 삭제합니다. Drive에 이미 저장된 파일은 유지됩니다.", "Removes local OAuth tokens. Files already stored in Drive are kept."))
+                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .setPositiveButton(L.t("해제", "Disconnect"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -1880,27 +2873,54 @@ final class SettingsTab {
                         host.refreshTab();
                     }
                 })
-                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .show();
     }
 
     private static void confirmRegenerateKey(final Context c, final Host host) {
         NaruTheme.newAlertDialog(c)
                 .setTitle(L.t("새 NARU_KEY 생성", "Generate New NARU_KEY"))
-                .setMessage(L.t("새 키를 생성하면 이후 암호화되는 이벤트·녹음만 새 키로 복호화됩니다. 계속할까요?", "Future events and audio will use the new key. Continue?"))
+                .setMessage(L.t("새 키를 생성하면 이후 암호화되는 이벤트와 녹음만 새 키로 복호화됩니다. 계속 진행하시겠습니까?", "Future events and audio will use the new key. Continue?"))
+                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .setPositiveButton(L.t("생성", "Generate"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         Config.regenerateNaruKey(c);
-                        host.toast(L.t("새 NARU_KEY가 생성되었습니다.", "Generated new NARU_KEY."));
+                        host.toast(L.t("새 NARU_KEY를 생성했습니다.", "Generated new NARU_KEY."));
                         host.refreshTab();
                     }
                 })
-                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .show();
     }
 
-    private static void showImportKeyDialog(final Context c, final Host host) {
+    static void showRevealKeyDialog(final Context c) {
+        NaruTheme t = NaruTheme.of(c);
+        final String key = Config.ensureNaruKey(c);
+        TextView tv = new TextView(NaruTheme.themedContext(c));
+        tv.setText(key);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setTextColor(t.text);
+        tv.setTextIsSelectable(true);
+        int pad = UiKit.dp(c, 16);
+        tv.setPadding(pad, UiKit.dp(c, 12), pad, UiKit.dp(c, 12));
+
+        AlertDialog dialog = NaruTheme.newAlertDialog(c)
+                .setTitle(L.t("NARU_KEY 원본 보기", "Reveal NARU_KEY"))
+                .setMessage(L.t("화면 캡처가 차단된 보안 창입니다. 안전한 비밀금고에만 보관하세요.", "Screen capture is blocked. Store this key only in your secure vault."))
+                .setView(tv)
+                .setNegativeButton(L.t("닫기", "Close"), null)
+                .setPositiveButton(L.t("키 복사", "Copy Key"), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        UiKit.copyNaruKeyToClipboard(c);
+                    }
+                })
+                .create();
+        UiKit.applySecureFlag(dialog);
+        dialog.show();
+    }
+
+    static void showImportKeyDialog(final Context c, final Host host) {
         NaruTheme t = NaruTheme.of(c);
         final EditText input = new EditText(NaruTheme.themedContext(c));
         input.setSingleLine(true);
@@ -1916,6 +2936,7 @@ final class SettingsTab {
         AlertDialog dialog = NaruTheme.newAlertDialog(c)
                 .setTitle(L.t("NARU_KEY 가져오기", "Import NARU_KEY"))
                 .setView(input)
+                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .setPositiveButton(L.t("적용", "Apply"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -1928,7 +2949,6 @@ final class SettingsTab {
                         }
                     }
                 })
-                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .create();
         UiKit.applySecureFlag(dialog);
         dialog.show();
@@ -1937,17 +2957,17 @@ final class SettingsTab {
     private static void confirmPlaintextTextMode(final Context c, final Host host) {
         NaruTheme.newAlertDialog(c)
                 .setTitle(L.t("평문 모드 전환 경고", "Plaintext Mode Warning"))
-                .setMessage(L.t("텍스트 암호화를 끄면 Drive JSONL에 평문으로 저장됩니다. OTP/카드/계좌/주민번호 마스킹은 강제로 켜집니다. 계속할까요?", "Turning off encryption stores masked plaintext logs in Drive. Continue?"))
+                .setMessage(L.t("텍스트 암호화를 끄면 클라우드에 평문으로 저장됩니다. OTP/카드/계좌/주민번호 마스킹은 강제로 켜집니다. 계속 진행하시겠습니까?", "Turning off encryption stores masked plaintext logs in the cloud. Continue?"))
+                .setNegativeButton(L.t("취소", "Cancel"), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        host.refreshTab();
+                    }
+                })
                 .setPositiveButton(L.t("평문 모드 켜기", "Enable Plaintext"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         Config.setEncryptText(c, false);
-                        host.refreshTab();
-                    }
-                })
-                .setNegativeButton(L.t("취소", "Cancel"), new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
                         host.refreshTab();
                     }
                 })

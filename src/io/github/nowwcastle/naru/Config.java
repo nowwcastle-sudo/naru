@@ -100,6 +100,12 @@ public final class Config {
     private static final String K_WD_URL = "webdav_url";
     private static final String K_WD_USER = "webdav_user";
     private static final String K_WD_SECRET = "webdav_secret";
+    private static final String K_WD_PRESET = "webdav_preset";
+    private static final String K_ONBOARDING_COMPLETED = "onboarding_completed";
+    private static final String K_ONBOARDING_DISMISSED = "onboarding_dismissed";
+    private static final String K_AI_PAIRING_CONFIRMED = "ai_pairing_confirmed";
+    private static final String K_PAUSE_UNTIL_MS = "pause_until_ms";
+    private static final String K_NOTI_EVER_GRANTED = "noti_ever_granted";
     private static final String K_WD_KIT_VER = "webdav_kit_version";
     private static final String K_LAST_WD_FLUSH_MS = "last_webdav_flush_ms";
     private static final String K_WD_LAST_OVR_MS = "webdav_last_ovr_ms";
@@ -198,11 +204,44 @@ public final class Config {
     }
 
     public static boolean enabled(Context c) {
-        return prefs(c).getBoolean(K_ENABLED, true);
+        SharedPreferences p = prefs(c);
+        boolean en = p.getBoolean(K_ENABLED, true);
+        if (!en) {
+            long until = p.getLong(K_PAUSE_UNTIL_MS, 0L);
+            if (until > 0L && System.currentTimeMillis() >= until) {
+                p.edit().putBoolean(K_ENABLED, true).putLong(K_PAUSE_UNTIL_MS, 0L).commit();
+                return true;
+            }
+        }
+        return en;
     }
 
     public static void setEnabled(Context c, boolean val) {
-        prefs(c).edit().putBoolean(K_ENABLED, val).apply();
+        prefs(c).edit().putBoolean(K_ENABLED, val).putLong(K_PAUSE_UNTIL_MS, 0L).commit();
+        AlarmReceiver.scheduleSnoozeWakeup(c, 0L);
+    }
+
+    public static long pauseUntilMs(Context c) {
+        return Math.max(0L, prefs(c).getLong(K_PAUSE_UNTIL_MS, 0L));
+    }
+
+    public static void setPausedWithOptionalSnooze(Context c, boolean paused, long resumeAtMs) {
+        long safeUntil = (paused && resumeAtMs > 0L) ? resumeAtMs : 0L;
+        prefs(c).edit()
+                .putBoolean(K_ENABLED, !paused)
+                .putLong(K_PAUSE_UNTIL_MS, safeUntil)
+                .commit();
+        AlarmReceiver.scheduleSnoozeWakeup(c, safeUntil);
+    }
+
+    public static boolean notiEverGranted(Context c) {
+        return prefs(c).getBoolean(K_NOTI_EVER_GRANTED, false);
+    }
+
+    public static void setNotiEverGranted(Context c, boolean val) {
+        if (prefs(c).getBoolean(K_NOTI_EVER_GRANTED, false) != val) {
+            prefs(c).edit().putBoolean(K_NOTI_EVER_GRANTED, val).apply();
+        }
     }
 
     public static boolean notiEnabled(Context c) {
@@ -1075,6 +1114,44 @@ public final class Config {
 
     public static boolean anyCloudConnected(Context c) {
         return isDriveConnected(c) || isOneDriveConnected(c) || webdavActive(c);
+    }
+
+    public static boolean anyCloudConfigured(Context c) {
+        return isDriveConnected(c)
+                || isOneDriveConnected(c)
+                || (webdavEnabled(c) && !webdavUrl(c).isEmpty());
+    }
+
+    public static boolean onboardingCompleted(Context c) {
+        return prefs(c).getBoolean(K_ONBOARDING_COMPLETED, false);
+    }
+
+    public static void setOnboardingCompleted(Context c, boolean val) {
+        prefs(c).edit().putBoolean(K_ONBOARDING_COMPLETED, val).commit();
+    }
+
+    public static boolean onboardingDismissed(Context c) {
+        return prefs(c).getBoolean(K_ONBOARDING_DISMISSED, false);
+    }
+
+    public static void setOnboardingDismissed(Context c, boolean val) {
+        prefs(c).edit().putBoolean(K_ONBOARDING_DISMISSED, val).commit();
+    }
+
+    public static boolean aiPairingConfirmed(Context c) {
+        return prefs(c).getBoolean(K_AI_PAIRING_CONFIRMED, false);
+    }
+
+    public static void setAiPairingConfirmed(Context c, boolean val) {
+        prefs(c).edit().putBoolean(K_AI_PAIRING_CONFIRMED, val).commit();
+    }
+
+    public static String webdavPreset(Context c) {
+        return WebDavPresets.normalizePreset(prefs(c).getString(K_WD_PRESET, WebDavPresets.PRESET_CUSTOM));
+    }
+
+    public static void setWebdavPreset(Context c, String preset) {
+        prefs(c).edit().putString(K_WD_PRESET, WebDavPresets.normalizePreset(preset)).commit();
     }
 
     public static String buildHealthJson(Context c, OutboxStore db) {

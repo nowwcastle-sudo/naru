@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
@@ -13,6 +14,9 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -150,6 +154,12 @@ public final class BridgeService extends Service {
     }
 
     private static String buildAlertMessage(Context c, long now) {
+        if (Config.notiEverGranted(c)) {
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && !nm.isNotificationListenerAccessGranted(new ComponentName(c, NotiService.class))) {
+                return L.t("알림 접근 권한이 해제되어 수집이 멈췄습니다. 탭하여 다시 켜 주세요.", "Notification access was turned off. Tap to re-enable.");
+            }
+        }
         if (Config.driveActive(c)) {
             String ec = Config.lastDriveErrorCode(c);
             if (Config.driveErrorStreak(c) > 0 && (Config.ERR_AUTH_401.equals(ec) || Config.ERR_SCOPE_403_404.equals(ec))) {
@@ -262,19 +272,49 @@ public final class BridgeService extends Service {
         String title = c.getString(R.string.app_name) + (Config.enabled(c) ? L.t(" 실행 중", " Running") : L.t(" 일시정지", " Paused"));
         String status = statusSummary(c);
 
-        return new Notification.Builder(c, CHANNEL_ID)
+        Notification.Builder nb = new Notification.Builder(c, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
                 .setContentTitle(title)
                 .setContentText(status)
                 .setStyle(new Notification.BigTextStyle().bigText(status))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setContentIntent(pi)
-                .build();
+                .setContentIntent(pi);
+
+        if (!Config.anyCloudConfigured(c)) {
+            nb.addAction(new Notification.Action.Builder(
+                    null, L.t("초기 설정", "Finish Setup"), pi).build());
+        } else {
+            PendingIntent syncPi = PendingIntent.getBroadcast(
+                    c, 3,
+                    new Intent(c, AlarmReceiver.class).setAction(AlarmReceiver.ACTION_SYNC_NOW),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            nb.addAction(new Notification.Action.Builder(
+                    null, L.t("지금 동기화", "Sync Now"), syncPi).build());
+            int uncl = OutboxStore.get(c).unclassifiedCount();
+            if (uncl > 0) {
+                Intent triageIntent = new Intent(c, MainActivity.class).putExtra("open_tab", 1);
+                PendingIntent triagePi = PendingIntent.getActivity(
+                        c, 2, triageIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                nb.addAction(new Notification.Action.Builder(
+                        null, L.t("미분류 정리 (" + uncl + ")", "Triage (" + uncl + ")"), triagePi).build());
+            }
+        }
+        return nb.build();
+    }
+
+    private static String formatClockHHmm(long tsMs) {
+        return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(tsMs));
     }
 
     public static String statusSummary(Context c) {
         if (!Config.enabled(c)) {
+            long until = Config.pauseUntilMs(c);
+            if (until > System.currentTimeMillis()) {
+                String clock = formatClockHHmm(until);
+                return L.t("일시정지됨 (" + clock + " 자동 재개)", "Paused (resumes " + clock + ")");
+            }
             return L.t("일시정지됨 (수집·전송 중지)", "Paused (capture & sync stopped)");
         }
         OutboxStore db = OutboxStore.get(c);
@@ -287,8 +327,6 @@ public final class BridgeService extends Service {
             sb.append(')');
         } else if (Config.isDriveConnected(c)) {
             sb.append(L.t("Drive 일시정지", "Drive paused"));
-        } else {
-            sb.append(L.t("Drive 미연결", "Drive not connected"));
         }
 
         if (Config.onedriveActive(c)) {
@@ -298,7 +336,11 @@ public final class BridgeService extends Service {
                 sb.append(L.t(", 오류 ", ", err ")).append(Config.onedriveErrorCode(c));
             }
             sb.append(')');
+        } else if (Config.isOneDriveConnected(c)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(L.t("OneDrive 일시정지", "OneDrive paused"));
         }
+
         if (Config.webdavActive(c)) {
             if (sb.length() > 0) sb.append(" · ");
             sb.append(L.t("WebDAV 활성 (대기 ", "WebDAV active (pending ")).append(db.pendingEventsCount(OutboxStore.SINK_WEBDAV)).append(L.t("건", ""));
@@ -306,11 +348,20 @@ public final class BridgeService extends Service {
                 sb.append(L.t(", 오류 ", ", err ")).append(Config.webdavErrorCode(c));
             }
             sb.append(')');
+        } else if (!Config.webdavUrl(c).isEmpty()) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(L.t("WebDAV 일시정지", "WebDAV paused"));
         }
+
         if (Config.webhookActive(c)) {
-            sb.append(L.t(" · Webhook 활성 (대기 ", " · Webhook active (pending "))
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(L.t("Webhook 활성 (대기 ", "Webhook active (pending "))
                     .append(db.pendingEventsCount(OutboxStore.SINK_WEBHOOK))
                     .append(L.t("건)", ")"));
+        }
+
+        if (sb.length() == 0) {
+            return L.t("저장소 미연결 (탭하여 초기 설정)", "No storage linked (tap to finish setup)");
         }
         int uncl = db.unclassifiedCount();
         if (uncl > 0) {

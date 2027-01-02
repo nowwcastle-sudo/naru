@@ -4,47 +4,57 @@
 
 <p align="center">
   <a href="https://nowwcastle-sudo.github.io/naru/?lang=ko">
-    <img src="docs/og-card.png" alt="Naru v2.1.1 : 알림·선택형 문자·녹음을 기기에서 암호화해 본인 클라우드로 보내는 안드로이드 브리지" width="100%">
+    <img src="docs/og-card.png" alt="Naru v2.2.0 : 알림·선택형 문자·녹음을 기기에서 암호화해 본인 클라우드로 보내는 안드로이드 브리지" width="100%">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/nowwcastle-sudo/naru/releases/latest"><img src="https://img.shields.io/github/v/release/nowwcastle-sudo/naru?label=release&color=006947" alt="Release v2.1.1"></a>
+  <a href="https://github.com/nowwcastle-sudo/naru/releases/latest"><img src="https://img.shields.io/github/v/release/nowwcastle-sudo/naru?label=release&color=006947" alt="Release v2.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-1d2227.svg" alt="License: MITNC-1.0"></a>
   <a href="https://nowwcastle-sudo.github.io/naru/?lang=ko"><img src="https://img.shields.io/badge/website-live-006947.svg" alt="소개 페이지"></a>
   <img src="https://img.shields.io/badge/third--party%20SDKs-0-006947.svg" alt="외부 SDK 0개">
   <img src="https://img.shields.io/badge/Android-10%2B%20(API%2029--36)-1d2227.svg" alt="Android 10+">
 </p>
 
-**나루(Naru)**는 별도 개발자 서버나 외부 SDK 없이 휴대폰 알림·선택형 문자·녹음을 기기 안에서 먼저 가리고 암호화(`AES-256-GCM`)해 내 **Google Drive(`Naru_Archive/`)**, **Microsoft OneDrive(개인 계정 앱 전용 폴더)**, 또는 **개인 HTTPS NAS / WebDAV**에 직접 저장하고, 내 AI 비서가 안전하게 읽고 정리하도록 이어 주는 초경량 안드로이드 브리지(`~226 KB`, 순수 Android Java)입니다.
+**나루(Naru)**는 별도 개발자 서버나 외부 SDK 없이 휴대폰 알림·선택형 문자·녹음을 기기 안에서 먼저 가리고 암호화(`AES-256-GCM`)해 내 **Google Drive(`Naru_Archive/`)**, **Microsoft OneDrive(개인 계정 앱 전용 폴더)**, 또는 **개인 HTTPS NAS / WebDAV**에 직접 저장하고, 내 AI 비서가 안전하게 읽고 정리하도록 이어 주는 초경량 안드로이드 브리지(`~273 KB`, 순수 Android Java)입니다.
 
 - **소개 페이지 (일반 사용자용)**: [nowwcastle-sudo.github.io/naru](https://nowwcastle-sudo.github.io/naru/?lang=ko)
-- **다운로드**: [GitHub Releases (`v2.1.1`)](https://github.com/nowwcastle-sudo/naru/releases/latest)
+- **다운로드**: [GitHub Releases (`v2.2.0`)](https://github.com/nowwcastle-sudo/naru/releases/latest)
 - **개인정보 · 디자인 문서**: [PRIVACY.md](PRIVACY.md) · [docs/DESIGN.md](docs/DESIGN.md)
 
 ---
 
-## 실제 앱 화면 (`v2.1.1`)
+## `v2.2.0` 주요 변경 사항
 
-| 홈 · 실시간 수집 상태 | 저장소 · 암호화 · 진단 및 백업 | 미분류 11종 빠른 교정 |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/home_dark.png" width="240" alt="나루 v2.1.1 홈과 실시간 수집 상태 화면"> | <img src="docs/screenshots/setup_dark.png" width="240" alt="나루 v2.1.1 저장소 서랍, AES-256-GCM 보안, 진단 및 백업 화면"> | <img src="docs/screenshots/quickfix_dark.png" width="240" alt="나루 v2.1.1 미분류 11종 빠른 교정 화면"> |
-| 종단간 암호화 배지, 3열 대기 건수 계기판, 일시정지·즉시 동기화·테스트 알림, OneUI 배터리 바로가기 | 선택형 NAS/WebDAV · SAF 녹음 백업 서랍, 기본 `AES-256-GCM` 가림 설정, 비밀값 없는 진단·백업 | 최근 48시간 미분류 그룹, 3단계 적용 범위 바, 11개 기본 태그·커스텀 태그, 보호 앱 `ignore` 차단 |
-
-*개인정보가 없는 초기화 안드로이드 기기에서 촬영한 실제 앱 화면입니다. 기기 언어 설정에 따라 앱 전체 UI가 한국어/영어로 자동 전환됩니다.*
+- **3단계 초기 설정 마법사**: 첫 실행 시 권한 허용, 저장소 연결, AI 비서 연동을 차례로 안내하며, 사이드로드 환경에서 알림 접근이 막히면 Android 13-16 제한된 설정 안내가 자동으로 펼쳐집니다.
+- **동등한 1탭 클라우드 3종**: Google Drive PKCE, 기본 앱 ID가 내장된 Microsoft OneDrive PKCE(고급 설정은 접힘), Synology·Nextcloud·ownCloud 프리셋 및 스마트 URL 붙여넣기를 지원하는 HTTPS NAS / WebDAV를 제공합니다.
+- **AI 비서 연동 집중 카드 및 자동 슬림 콘솔**: 암호화 환영 테스트 전송과 실제 `3/3` 준비 상태 표시줄을 제공하며, 설정이 끝나면 완료된 카드가 자동으로 접혀 화면이 간결해집니다.
+- **일상 동기화 제어 강화**: `1시간` 자동 재개 일시정지, 상단 알림 빠른 버튼(`지금 동기화` / `미분류 정리`), 클릭 가능한 미분류 계기판 타일, 권한 해제 시에만 알리는 무소음 복구 안내를 지원합니다.
+- **다중 선택 빠른 교정 및 조회 개선**: 미분류 묶음 다중 선택, 상위 앱 필터 칩, `5초` 일괄 실행 취소, AI 분류 규칙의 내 폰 덮어쓰기, 개인정보 없는 로컬 캐시 가속, 실시간 SMS 타임스탬프 보호를 추가했습니다.
 
 ---
 
-## APK 선택 및 검증 (`v2.1.1`)
+## 실제 앱 화면
 
-| 파일 | 권한 | 정확한 크기 | SHA-256 | 추천 대상 |
+| 홈 · 실시간 수집 상태 | 저장소 · 암호화 · 진단 및 백업 | 미분류 11종 빠른 교정 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/home_dark.png" width="240" alt="나루 홈과 실시간 수집 상태 화면"> | <img src="docs/screenshots/setup_dark.png" width="240" alt="나루 저장소 서랍, AES-256-GCM 보안, 진단 및 백업 화면"> | <img src="docs/screenshots/quickfix_dark.png" width="240" alt="나루 미분류 11종 빠른 교정 화면"> |
+| 종단간 암호화 배지, 3열 대기 건수 계기판, 일시정지·즉시 동기화·테스트 알림, OneUI 배터리 바로가기 | 선택형 NAS/WebDAV · SAF 녹음 백업 서랍, 기본 `AES-256-GCM` 가림 설정, 비밀값 없는 진단·백업 | 최근 48시간 미분류 그룹, 3단계 적용 범위 바, 11개 기본 태그·커스텀 태그, 보호 앱 `ignore` 차단 |
+
+*개인정보가 없는 초기화 안드로이드 기기에서 촬영한 화면입니다(`v2.1.1` 기준 캡처이며, `v2.2.0` 설정 마법사·다중 선택 화면은 정식 릴리스와 함께 갱신됩니다). 기기 언어 설정에 따라 앱 전체 UI가 한국어/영어로 자동 전환됩니다.*
+
+---
+
+## APK 선택 및 검증 (`v2.2.0`)
+
+| 파일 | 권한 | 예상 크기 | SHA-256 | 추천 대상 |
 | :--- | :--- | ---: | :--- | :--- |
-| **`naru-core.apk`** | 알림 전용 (`RECEIVE_SMS` · `MANAGE_EXTERNAL_STORAGE` 없음) | `226,154` B | `a4bce900fd61f9f131f3b63dd26f411f66f0177ebcdb770ac9b38ba370e1a8f3` | Google Play 정책 준수 표준 설치 |
-| **`naru-full.apk`** | 알림 + 선택형 `RECEIVE_SMS` (`MANAGE_EXTERNAL_STORAGE` 없음) | `226,156` B | `aab28220e5739d07288a87977aace3bf67411f91c44186cd6fd84a40ccc3fabc` | 문자 원문까지 직접 수집하려는 사용자 |
+| **`naru-core.apk`** | 알림 전용 (`RECEIVE_SMS` · `MANAGE_EXTERNAL_STORAGE` 없음) | `279,403 B` (`~273 KB`) | `c6067ae5dc0d961759148eeee3832df9db74e113bcaa6e12286a3a91fac0d566` | Google Play 정책 준수 표준 설치 |
+| **`naru-full.apk`** | 알림 + 선택형 `RECEIVE_SMS` (`MANAGE_EXTERNAL_STORAGE` 없음) | `279,402 B` (`~273 KB`) | `ffae955890ff18733e0c4d339024aeee1fdfa3099169d775f332344e03d97a7e` | 문자 원문까지 직접 수집하려는 사용자 |
 
 - **지원 환경**: Android 10 이상(`minSdk 29`, `targetSdk 36`).
 - **공식 릴리즈 서명 인증서(SHA-256)**: `56798d0f4fc8083d8d5e1c12163776dd033984448d9c2d8a53b0c2fdcf217295`
-- 각 파일의 해시는 [GitHub Releases](https://github.com/nowwcastle-sudo/naru/releases/latest)에 첨부된 `SHA256SUMS.txt`로 확인할 수 있습니다.
+- 각 파일의 정확한 크기와 해시는 [GitHub Releases](https://github.com/nowwcastle-sudo/naru/releases/latest)에 첨부된 `SHA256SUMS.txt`로 확인할 수 있습니다.
 
 ---
 
@@ -54,11 +64,11 @@
 
 | 영역 | 세부 규격 |
 | :--- | :--- |
-| **런타임 · 로컬 큐** | 순수 Android Java, `MODE_PRIVATE` SQLite WAL 큐(`outbox.db`, `db_version: 3`), 긴급 OTP/SMS 2초 빠른 전송 경로, 녹음 전용 업로드 경로, OS 알림 리스너 자동 재연결·권한 해제 경고 |
-| **클라우드 저장소 (3종)** | **Google Drive**(OAuth 2.0 PKCE `S256`, 최소 권한 `drive.file` → `Naru_Archive/`) · **Microsoft OneDrive**(`/consumers` PKCE, `Files.ReadWrite.AppFolder`, 빈 앱 폴더 자동 초기화) · **HTTPS NAS / WebDAV**(RFC 4918 Basic/Bearer, 임시 업로드 후 `MOVE` 원자적 교체, HTTP·타 호스트 리디렉션 차단) |
+| **런타임 · 로컬 큐** | 순수 Android Java, `MODE_PRIVATE` SQLite WAL 큐(`outbox.db`, `db_version: 3`), 긴급 OTP/SMS 2초 빠른 전송 경로, 실시간 SMS 타임스탬프 보호, 녹음 전용 업로드 경로, `1시간` 자동 재개 일시정지, 알림 빠른 버튼(`지금 동기화` / `미분류 정리`), OS 알림 리스너 자동 재연결·권한 해제 알림 |
+| **클라우드 저장소 (3종)** | **Google Drive**(OAuth 2.0 PKCE `S256`, 최소 권한 `drive.file` → `Naru_Archive/`) · **Microsoft OneDrive**(`/consumers` PKCE, 기본 앱 ID 내장, `Files.ReadWrite.AppFolder`, 빈 앱 폴더 자동 초기화) · **HTTPS NAS / WebDAV**(RFC 4918 Basic/Bearer, Synology·Nextcloud·ownCloud 프리셋, 스마트 URL 붙여넣기, 임시 업로드 후 `MOVE` 원자적 교체, HTTP·타 호스트 리디렉션 차단) |
 | **기기 내 마스킹 (`Masker.java`)** | `[OTP]`, `[CARD]`(Luhn·형식 검증), `[ACCOUNT]`, `[RRN]` 자동 치환 및 날짜(`2027-01-02`)·금액(`18,500원`) 보존. 평문 모드·선택형 웹훅에서는 강제 ON 유지 |
 | **암호화 (`Crypto.java`)** | `naru1_` 32바이트 키(`NARU_KEY`), HMAC 서브키(`K_enc`, `K_mac`), 일별 로그 봉투 `{"v":1,"id","ts_ms","nonce","ct"}`(`AES-256-GCM`, AAD `naru:v1:<id>:<ts_ms>`). 녹음 파일: `NARUENC1` 헤더 + `65,536` B 청크 스트리밍 AEAD(`.m4a.naru`) |
-| **빠른 교정 규칙 (`PhoneOverridesCodec.java`)** | 기본 태그 11종(`otp`, `payment`, `delivery`, `chat`, `call`, `email`, `schedule`, `social`, `promo`, `system`, `ignore`) + 커스텀 정규식 `^[a-z0-9_-]{1,32}$`, 3단계 범위(`sender`, `channel`, `app`), 최대 500건 / 64 KB(`rules/phone_overrides.json.naru`), 5초 실행 취소 |
+| **빠른 교정 · 다중 처리 (`QuickFixBatchBar.java`, `PhoneOverridesCodec.java`)** | 기본 태그 11종(`otp`, `payment`, `delivery`, `chat`, `call`, `email`, `schedule`, `social`, `promo`, `system`, `ignore`) + 커스텀 정규식 `^[a-z0-9_-]{1,32}$`, 3단계 범위(`sender`, `channel`, `app`), 다중 선택 일괄 교정, 상위 앱 필터 칩, AI 규칙 내 폰 덮어쓰기, 최대 500건 / 64 KB(`rules/phone_overrides.json.naru`), 5초 일괄 실행 취소 |
 | **보호 앱 차단 규칙** | `com.samsung.android.messaging`, `com.google.android.apps.messaging`, `com.android.mms`, `com.android.phone`, `com.android.server.telecom` 5종은 **모든 범위**에서 `ignore` 차단 |
 | **SAF 녹음 백업** | `ACTION_OPEN_DOCUMENT_TREE` 기반 선택 기능(기본 **OFF**, `MANAGE_EXTERNAL_STORAGE` 미사용), 2회 크기·시각 안정화(`>= 60s`) 확인 후 단방향 업로드 |
 | **비밀값 없는 진단 · 백업** | 진단 JSON 복사 및 설정·규칙 내보내기/가져오기에서 OAuth 토큰, `NARU_KEY`, WebDAV 인증값, 웹훅 URL 자동 제외 |
@@ -67,13 +77,13 @@
 
 ## 사용법 및 `tools/naru_read.py` CLI
 
-### 1. 앱 초기 설정 (3단계)
-1. **권한 허용**: 알림 접근 권한과 배터리 최적화 예외를 허용합니다. `naru-full.apk` 사용자는 문자 수신 권한도 선택적으로 켤 수 있습니다.
-2. **클라우드 연결**: **Google Drive**(`drive.file`), 개인 **OneDrive**(`AppFolder`), **HTTPS NAS / WebDAV** 중 한 곳을 연결하면 `AGENTS.md`, `tools/naru_read.py`, 비식별 `_meta.json`(`kit_version: 4`)이 자동 설치됩니다.
-3. **키 & AI 안내문 복사**: `naru1_…` 키를 AI 비서 비밀금고에 `NARU_KEY`로 등록한 뒤, **AI 비서 연결 안내문 복사** 버튼을 눌러 대화창에 한 번만 붙여 넣습니다(비밀키 미포함).
+### 1. 초기 설정 마법사 (3단계)
+1. **권한 허용**: 알림 접근 권한(사이드로드 차단 시 Android 13-16 제한된 설정 안내 자동 펼침)과 배터리 최적화 예외를 허용합니다. `naru-full.apk` 사용자는 문자 수신 권한도 선택적으로 켤 수 있습니다.
+2. **클라우드 연결**: **Google Drive**(`drive.file`), 개인 **OneDrive**(기본 앱 ID 내장, `AppFolder`), **HTTPS NAS / WebDAV**(Synology·Nextcloud·ownCloud 프리셋 + 스마트 URL 붙여넣기) 중 한 곳을 연결하면 `AGENTS.md`, `tools/naru_read.py`, 비식별 `_meta.json`(`kit_version: 4`)이 자동 설치됩니다.
+3. **키 · AI 연동 · 환영 테스트**: `naru1_…` 키를 AI 비서 비밀금고에 `NARU_KEY`로 등록한 뒤, **AI 비서 연결 안내문 복사** 버튼을 눌러 붙여 넣고(비밀키 미포함) 암호화 환영 테스트를 보내 `3/3` 준비 상태를 완료합니다.
 
 ### 2. 로컬 복호화 · 관리 CLI
-필요 환경: **Python 3.10 이상**, `cryptography`.
+필요 환경: **Python 3.10 이상**, `cryptography`. 반복 조회 시 개인정보 없는 로컬 메타데이터 캐시로 빠르게 응답합니다(`--no-cache`로 비활성화 가능).
 
 ```bash
 export NARU_KEY="naru1_..."

@@ -84,12 +84,9 @@ def one_line_json(obj: Any) -> str:
 
 def _replace_with_retry(src: Path, dst: Path) -> None:
     for attempt in range(5):
-        try:
-            os.replace(src, dst)
-            return
+        try: os.replace(src, dst); return
         except PermissionError:
-            if attempt == 4:
-                raise
+            if attempt == 4: raise
             time.sleep(0.05 * (attempt + 1))
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -97,14 +94,9 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
+        with os.fdopen(fd, "wb") as fh: fh.write(data); fh.flush(); os.fsync(fh.fileno())
         _replace_with_retry(tmp_path, path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    except BaseException: tmp_path.unlink(missing_ok=True); raise
 
 def atomic_write_text(path: Path, content: str) -> None:
     _atomic_write_bytes(path, content.encode("utf-8"))
@@ -332,27 +324,20 @@ def _local_tz() -> dt.tzinfo:
     return dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
 
 def _resolve_tz(tz_spec: str | None) -> dt.tzinfo:
-    if tz_spec is None or not tz_spec.strip():
-        return _local_tz()
+    if tz_spec is None or not tz_spec.strip(): return _local_tz()
     s = tz_spec.strip()
-    if s.upper() in ("UTC", "Z"):
-        return dt.timezone.utc
+    if s.upper() in ("UTC", "Z"): return dt.timezone.utc
     m = _OFFSET_TZ_RE.match(s)
     if m:
-        sign = 1 if m.group(1) == "+" else -1
-        hh, mm = int(m.group(2)), int(m.group(3))
-        if hh > 23 or mm > 59:
-            raise NaruValidationError(f"Invalid --tz offset: {tz_spec!r}")
+        sign, hh, mm = (1 if m.group(1) == "+" else -1), int(m.group(2)), int(m.group(3))
+        if hh > 23 or mm > 59: raise NaruValidationError(f"Invalid --tz offset: {tz_spec!r}")
         return dt.timezone(dt.timedelta(hours=sign * hh, minutes=sign * mm))
-    try:
-        return ZoneInfo(s)
-    except Exception as exc:
-        raise NaruValidationError(f"Invalid --tz timezone: {tz_spec!r}") from exc
+    try: return ZoneInfo(s)
+    except Exception as exc: raise NaruValidationError(f"Invalid --tz timezone: {tz_spec!r}") from exc
 
 def parse_iso_timestamp(value: str, default_tz: dt.tzinfo | None = None) -> dt.datetime:
     s = value.strip()
-    if s.endswith(("Z", "z")):
-        s = s[:-1] + "+00:00"
+    if s.endswith(("Z", "z")): s = s[:-1] + "+00:00"
     s = _FRAC_SEC_RE.sub(lambda m: "." + (m.group(1)[1:] + "000000")[:6], s, count=1)
     parsed = dt.datetime.fromisoformat(s)
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=(default_tz or _local_tz()))
@@ -360,45 +345,30 @@ def parse_iso_timestamp(value: str, default_tz: dt.tzinfo | None = None) -> dt.d
 def parse_time_bound(value: str, is_until: bool = False, target_tz: dt.tzinfo | None = None) -> tuple[str, Any]:
     s = value.strip()
     if DATE_ONLY_PATTERN.match(s):
-        try:
-            return ("date", dt.date.fromisoformat(s))
-        except ValueError as exc:
-            raise NaruValidationError(f"Invalid date: {value!r}") from exc
-    if not _TIME_SEP_RE.search(s):
-        raise NaruValidationError(f"Invalid ISO-8601 timestamp: {value!r}")
-    try:
-        return ("instant_ms", int(parse_iso_timestamp(s, target_tz).timestamp() * 1000))
-    except ValueError as exc:
-        raise NaruValidationError(f"Invalid ISO-8601 timestamp: {value!r}") from exc
+        try: return ("date", dt.date.fromisoformat(s))
+        except ValueError as exc: raise NaruValidationError(f"Invalid date: {value!r}") from exc
+    if not _TIME_SEP_RE.search(s): raise NaruValidationError(f"Invalid ISO-8601 timestamp: {value!r}")
+    try: return ("instant_ms", int(parse_iso_timestamp(s, target_tz).timestamp() * 1000))
+    except ValueError as exc: raise NaruValidationError(f"Invalid ISO-8601 timestamp: {value!r}") from exc
 
 def _event_tz(event: dict[str, Any]) -> dt.tzinfo:
     iso = event.get("iso_time")
     if isinstance(iso, str) and iso.strip():
         try:
             parsed = parse_iso_timestamp(iso)
-            if parsed.tzinfo is not None:
-                return parsed.tzinfo
-        except ValueError:
-            pass
+            if parsed.tzinfo is not None: return parsed.tzinfo
+        except ValueError: pass
     return _local_tz()
 
-def event_in_range(
-    event: dict[str, Any], since_b: tuple[str, Any] | None, until_b: tuple[str, Any] | None,
-    target_tz: dt.tzinfo | None = None,
-) -> bool:
+def event_in_range(event: dict[str, Any], since_b: tuple[str, Any] | None, until_b: tuple[str, Any] | None, target_tz: dt.tzinfo | None = None) -> bool:
     ts = event.get("ts_ms")
-    if not isinstance(ts, int) or isinstance(ts, bool):
-        return False
+    if not isinstance(ts, int) or isinstance(ts, bool): return False
     tz = target_tz if target_tz is not None else _event_tz(event)
-    if since_b is not None:
-        k, v = since_b
-        if ts < (int(dt.datetime(v.year, v.month, v.day, tzinfo=tz).timestamp() * 1000) if k == "date" else v):
-            return False
+    if since_b is not None and ts < (int(dt.datetime(since_b[1].year, since_b[1].month, since_b[1].day, tzinfo=tz).timestamp() * 1000) if since_b[0] == "date" else since_b[1]): return False
     if until_b is not None:
         k, v = until_b
         hi = (int(dt.datetime((v + dt.timedelta(days=1)).year, (v + dt.timedelta(days=1)).month, (v + dt.timedelta(days=1)).day, tzinfo=tz).timestamp() * 1000) - 1) if k == "date" else v
-        if ts > hi:
-            return False
+        if ts > hi: return False
     return True
 
 def _clip_text(text: str, max_chars: int) -> str:
@@ -770,49 +740,45 @@ def validate_regex(pattern: str) -> re.Pattern[str]:
 
 def _cache_db_path(root: Path | None = None) -> Path:
     base = Path.home() / ".cache" / "naru"
-    if root is None:
-        return base / "meta.sqlite"
-    root_hash = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
-    return base / f"meta_{root_hash}.sqlite"
+    return (base / "meta.sqlite") if root is None else (base / f"meta_{hashlib.sha256(str(root.resolve()).encode('utf-8')).hexdigest()[:16]}.sqlite")
 
 def _file_sha8(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
+        for chunk in iter(lambda: fh.read(65536), b""): h.update(chunk)
     return h.hexdigest()[:8]
 
-def _update_day_cache(jsonl_file: Path, event_count: int, no_cache: bool, root: Path | None = None) -> bool:
-    if no_cache:
-        return False
-    conn: sqlite3.Connection | None = None
-    try:
-        db_path = _cache_db_path() if root is None else _cache_db_path(root)
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(db_path), timeout=2.0)
-        try:
-            os.chmod(db_path, 0o600)
-        except OSError:
-            pass
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS day_meta (day TEXT NOT NULL, sha8 TEXT NOT NULL, "
-            "mtime_ns INTEGER NOT NULL, size_bytes INTEGER NOT NULL, event_count INTEGER NOT NULL, PRIMARY KEY (day, sha8))"
-        )
-        st, day, sha8 = jsonl_file.stat(), jsonl_file.stem, _file_sha8(jsonl_file)
-        row = conn.execute("SELECT mtime_ns, size_bytes FROM day_meta WHERE day=? AND sha8=?", (day, sha8)).fetchone()
-        hit = row is not None and row[0] == st.st_mtime_ns and row[1] == st.st_size
-        if not hit:
-            conn.execute(
-                "INSERT OR REPLACE INTO day_meta (day, sha8, mtime_ns, size_bytes, event_count) VALUES (?, ?, ?, ?, ?)",
-                (day, sha8, st.st_mtime_ns, st.st_size, event_count),
-            )
-            conn.commit()
-        return hit
-    except Exception:
-        return False
-    finally:
-        if conn is not None:
-            conn.close()
+def _open_cache_db(root: Path | None = None) -> sqlite3.Connection:
+    db_path = _cache_db_path() if root is None else _cache_db_path(root)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=2.0)
+    try: os.chmod(db_path, 0o600)
+    except OSError: pass
+    return conn
+
+_DAY_META_V2_DDL = (
+    "CREATE TABLE IF NOT EXISTS day_meta_v2 ("
+    "day TEXT, kfp TEXT, rules_sha8 TEXT, mtime_ns INTEGER, size_bytes INTEGER, sha8 TEXT, "
+    "min_ts_ms INTEGER, max_ts_ms INTEGER, event_count INTEGER, uncl_count INTEGER, "
+    "has_feedback INTEGER, skipped_lines INTEGER, tags_csv TEXT, kinds_csv TEXT, "
+    "PRIMARY KEY (day, kfp, rules_sha8))"
+)
+
+def _rules_sha8(compiled_rules: list[tuple[dict[str, Any], re.Pattern[str] | None]] | None) -> str:
+    if not compiled_rules: return "norules"
+    canon = json.dumps([r for r, _ in compiled_rules], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:8]
+
+def _kfp_for_keyring(keyring: list[tuple[bytes, bytes, bytes]]) -> str:
+    return compute_key_fingerprint(keyring[0][0]) if keyring else "plain"
+
+def _bound_ms(bound: tuple[str, Any] | None, is_until: bool, target_tz: dt.tzinfo | None) -> int | None:
+    if bound is None: return None
+    k, v = bound
+    if k == "instant_ms": return int(v)
+    tz = target_tz if target_tz is not None else dt.timezone(dt.timedelta(hours=-12 if is_until else 14))
+    d = v + dt.timedelta(days=1) if is_until else v
+    return int(dt.datetime(d.year, d.month, d.day, tzinfo=tz).timestamp() * 1000) - (1 if is_until else 0)
 
 def _bound_to_date(bound: tuple[str, Any] | None, target_tz: dt.tzinfo | None = None) -> dt.date | None:
     if bound is None:
@@ -849,16 +815,12 @@ def _record_skip(skip_stats: dict[str, Any], file_name: str, reason: str) -> Non
     skip_stats["skipped_lines"] = int(skip_stats.get("skipped_lines", 0)) + 1
     by_file: dict[str, dict[str, Any]] = skip_stats.setdefault("_by_file", {})
     rec = by_file.get(file_name)
-    if rec is None:
-        by_file[file_name] = {"file": file_name, "skipped": 1, "reason": reason}
-    else:
-        rec["skipped"] += 1
-        rec["reason"] = reason
+    if rec is None: by_file[file_name] = {"file": file_name, "skipped": 1, "reason": reason}
+    else: rec["skipped"] += 1; rec["reason"] = reason
 
 def _finalize_skip_stats(skip_stats: dict[str, Any]) -> dict[str, Any]:
     by_file = skip_stats.pop("_by_file", {})
-    failed = list(by_file.values())[:50]
-    return {"skipped_lines": int(skip_stats.get("skipped_lines", 0)), "failed_files": failed, "ok_lines": int(skip_stats.get("ok_lines", 0))}
+    return {"skipped_lines": int(skip_stats.get("skipped_lines", 0)), "failed_files": list(by_file.values())[:50], "ok_lines": int(skip_stats.get("ok_lines", 0))}
 
 def _iter_jsonl_entries(
     jsonl_path: Path, k_enc: bytes | list[bytes] | None, strict_encrypted: bool = False,
@@ -926,21 +888,66 @@ def read_jsonl_events(jsonl_path: Path, k_enc: bytes | list[bytes] | None, stric
 def _iter_archive_events(
     root: Path, k_enc: bytes | list[bytes] | None, since_bound: tuple[str, Any] | None = None,
     until_bound: tuple[str, Any] | None = None, strict_encrypted: bool = False, no_cache: bool = True,
-    strict: bool = False, target_tz: dt.tzinfo | None = None,
+    strict: bool = False, target_tz: dt.tzinfo | None = None, kfp: str = "plain",
+    compiled_rules: list[tuple[dict[str, Any], re.Pattern[str] | None]] | None = None,
+    required_tag: str | None = None, only_feedback: bool = False,
+    require_no_feedback_on_skip: bool = False, cache_meta_out: dict[str, int] | None = None,
 ) -> tuple[list[tuple[str, dict[str, Any]]], int, dict[str, Any]]:
     matched, cache_hits = [], 0
     skip_stats: dict[str, Any] = {"skipped_lines": 0, "ok_lines": 0, "_by_file": {}}
-    fail_fast = strict or strict_encrypted
-    for jsonl_file in iter_event_files(root, since_bound, until_bound, target_tz):
-        file_count = 0
-        for _, _, event_id, _, inner in _iter_jsonl_entries(
-            jsonl_file, k_enc, strict_encrypted=strict_encrypted, strict=fail_fast, skip_stats=skip_stats,
-        ):
-            file_count += 1
-            if event_in_range(inner, since_bound, until_bound, target_tz):
-                matched.append((event_id, inner))
-        if _update_day_cache(jsonl_file, file_count, no_cache, root=root):
-            cache_hits += 1
+    fail_fast, rules_hash = (strict or strict_encrypted), _rules_sha8(compiled_rules)
+    lo_ms, hi_ms = _bound_ms(since_bound, False, target_tz), _bound_ms(until_bound, True, target_tz)
+    use_cache, conn = (not no_cache and not fail_fast), None
+    if use_cache:
+        try:
+            conn = _open_cache_db(root)
+            conn.execute(_DAY_META_V2_DDL)
+        except Exception: conn = None
+    try:
+        for jsonl_file in iter_event_files(root, since_bound, until_bound, target_tz):
+            st, day, hit, row = jsonl_file.stat(), jsonl_file.stem, False, None
+            if conn is not None:
+                try:
+                    row = conn.execute("SELECT mtime_ns, size_bytes, sha8, min_ts_ms, max_ts_ms, event_count, uncl_count, has_feedback, skipped_lines, tags_csv FROM day_meta_v2 WHERE day=? AND kfp=? AND rules_sha8=?", (day, kfp, rules_hash)).fetchone()
+                    hit = row is not None and ((row[0] == st.st_mtime_ns and row[1] == st.st_size) or (row[1] == st.st_size and row[2] == _file_sha8(jsonl_file)))
+                except Exception: row, hit = None, False
+            if hit and row is not None:
+                _, _, _, min_ts, max_ts, ev_cnt, c_uncl, c_fb, c_skip, tags_csv = row
+                out_rng = (lo_ms is not None and max_ts < lo_ms) or (hi_ms is not None and min_ts > hi_ms)
+                skip_empty, skip_fb = (ev_cnt == 0), (only_feedback and c_fb == 0)
+                tags_set = set(tags_csv.split(",")) if tags_csv else set()
+                skip_tag = required_tag is not None and required_tag not in tags_set and (not require_no_feedback_on_skip or c_fb == 0)
+                if skip_empty or out_rng or skip_fb or skip_tag:
+                    cache_hits += 1
+                    skip_stats["ok_lines"] += int(ev_cnt)
+                    skip_stats["skipped_lines"] += int(c_skip)
+                    if skip_tag and not (skip_empty or out_rng) and cache_meta_out is not None:
+                        cache_meta_out["uncl_count"] = cache_meta_out.get("uncl_count", 0) + int(c_uncl)
+                    continue
+            b_ok, b_skip = int(skip_stats["ok_lines"]), int(skip_stats["skipped_lines"])
+            f_min, f_max, f_uncl, f_fb, f_tags, f_kinds = None, None, 0, 0, set(), set()
+            for _, _, event_id, ts_ms, inner in _iter_jsonl_entries(
+                jsonl_file, k_enc, strict_encrypted=strict_encrypted, strict=fail_fast, skip_stats=skip_stats,
+            ):
+                f_min = ts_ms if f_min is None or ts_ms < f_min else f_min
+                f_max = ts_ms if f_max is None or ts_ms > f_max else f_max
+                kind_s = str(inner.get("kind") or "")
+                if kind_s and TAG_PATTERN.match(kind_s): f_kinds.add(kind_s)
+                tag_eff = resolve_event_tag(inner, compiled_rules)[1] if compiled_rules else str(inner.get("tag") or "unclassified")
+                if tag_eff == "unclassified" or TAG_PATTERN.match(tag_eff): f_tags.add(tag_eff)
+                if kind_s == "tag_feedback": f_fb = 1
+                elif kind_s not in _EXEMPT_RULE_KINDS and tag_eff == "unclassified": f_uncl += 1
+                if event_in_range(inner, since_bound, until_bound, target_tz):
+                    matched.append((event_id, inner))
+            f_ok, f_skip = int(skip_stats["ok_lines"]) - b_ok, int(skip_stats["skipped_lines"]) - b_skip
+            if conn is not None and not (hit and row is not None and row[0] == st.st_mtime_ns and row[1] == st.st_size) and (f_ok > 0 or f_skip == 0):
+                try:
+                    conn.execute("INSERT OR REPLACE INTO day_meta_v2 (day, kfp, rules_sha8, mtime_ns, size_bytes, sha8, min_ts_ms, max_ts_ms, event_count, uncl_count, has_feedback, skipped_lines, tags_csv, kinds_csv) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (day, kfp, rules_hash, st.st_mtime_ns, st.st_size, _file_sha8(jsonl_file), int(f_min or 0), int(f_max or 0), f_ok, f_uncl, f_fb, f_skip, ",".join(sorted(f_tags)), ",".join(sorted(f_kinds))))
+                    conn.commit()
+                except Exception: pass
+    finally:
+        if conn is not None: conn.close()
     summary = _finalize_skip_stats(skip_stats)
     if summary["ok_lines"] == 0 and summary["skipped_lines"] > 0:
         raise NaruCryptoError(f"All {summary['skipped_lines']} line(s) failed to decrypt/parse; verify NARU_KEY / NARU_KEYRING")
@@ -953,26 +960,18 @@ def phone_overrides_file_path(root: Path) -> Path:
     return root / "rules" / "phone_overrides.json.naru"
 
 def _load_single_encrypted_json(path: Path, k_encs: list[bytes], label: str) -> dict[str, Any]:
-    try:
-        lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    except (OSError, UnicodeDecodeError) as exc:
-        raise NaruCryptoError(f"Failed reading {label} {path}: {exc}") from exc
-    if len(lines) != 1:
-        raise NaruCryptoError(f"{label} must contain exactly 1 encrypted envelope line (got {len(lines)})")
-    try:
-        envelope = json.loads(lines[0])
-    except json.JSONDecodeError as exc:
-        raise NaruCryptoError(f"Corrupt {label} JSON at {path}: {exc}") from exc
-    if classify_line(envelope) != "encrypted":
-        raise NaruCryptoError(f"{label} must be an encrypted envelope")
-    if not k_encs:
-        raise NaruCryptoError(f"Encrypted {path.name} requires valid NARU_KEY")
+    try: lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except (OSError, UnicodeDecodeError) as exc: raise NaruCryptoError(f"Failed reading {label} {path}: {exc}") from exc
+    if len(lines) != 1: raise NaruCryptoError(f"{label} must contain exactly 1 encrypted envelope line (got {len(lines)})")
+    try: envelope = json.loads(lines[0])
+    except json.JSONDecodeError as exc: raise NaruCryptoError(f"Corrupt {label} JSON at {path}: {exc}") from exc
+    if classify_line(envelope) != "encrypted": raise NaruCryptoError(f"{label} must be an encrypted envelope")
+    if not k_encs: raise NaruCryptoError(f"Encrypted {path.name} requires valid NARU_KEY")
     return decrypt_line_with_keyring(envelope, k_encs)
 
 def load_rulebook(root: Path, k_enc: bytes | list[bytes] | None) -> dict[str, Any]:
     path = rules_file_path(root)
-    if not path.is_file():
-        return {"ts_ms": 0, "version": 1, "applied_feedback_ids": [], "rules": []}
+    if not path.is_file(): return {"ts_ms": 0, "version": 1, "applied_feedback_ids": [], "rules": []}
     inner = _load_single_encrypted_json(path, _normalize_k_encs(k_enc), "Rulebook")
     inner["rules"] = inner["rules"] if isinstance(inner.get("rules"), list) else []
     inner["applied_feedback_ids"] = inner["applied_feedback_ids"] if isinstance(inner.get("applied_feedback_ids"), list) else []
@@ -1050,13 +1049,26 @@ def event_matches_rule(event: dict[str, Any], rule: dict[str, Any], compiled_pat
             return False
     return True
 
+def _discover_custom_tags(root: Path, k_encs: list[bytes]) -> list[str]:
+    if not root.exists() or not k_encs: return []
+    found: set[str] = set()
+    for loader, key, field in ((load_rulebook, "rules", "tag"), (load_phone_overrides, "entries", "t")):
+        try:
+            obj = loader(root, k_encs)
+            for item in (obj.get(key, []) if isinstance(obj, dict) else []):
+                t = str(item.get(field) or "").strip() if isinstance(item, dict) and not item.get("d") else ""
+                if t and t != "unclassified" and t not in DEFAULT_TAGS and TAG_PATTERN.match(t): found.add(t)
+        except Exception: pass
+    return sorted(found)
+
 def resolve_event_tag(event: dict[str, Any], compiled_rules: list[tuple[dict[str, Any], re.Pattern[str] | None]]) -> tuple[str, str, str]:
     tag_dev = str(event.get("tag") or "unclassified")
     if event.get("kind") in _EXEMPT_RULE_KINDS:
         return tag_dev, tag_dev, "tag_device"
     if event.get("tag_source") == "user_pin" or event.get("pinned") is True:
         return tag_dev, tag_dev, "user_pin"
-    best_rank, best_tag, best_src = 0, tag_dev, "tag_device"
+    dev_src = "device_override" if (tag_dev != "unclassified" and tag_dev not in DEFAULT_TAGS) else "tag_device"
+    best_rank, best_tag, best_src = 0, tag_dev, dev_src
     for rule, cpat in compiled_rules:
         if not event_matches_rule(event, rule, cpat):
             continue
@@ -1070,14 +1082,12 @@ def apply_rules_to_event(event: dict[str, Any], compiled_rules: list[tuple[dict[
 
 def _event_view(event_id: str, inner: dict[str, Any]) -> dict[str, Any]:
     view = dict(inner)
-    if event_id:
-        view["id"] = event_id
+    if event_id: view["id"] = event_id
     return view
 
 def _sender_shape(sender: str | None) -> str:
     s = sanitize_key_part(sender)
-    if not s:
-        return ""
+    if not s: return ""
     return "<NUM>" if (sum(1 for c in s if c.isdigit()) >= 4 and _NUMERIC_SENDER_RE.match(s)) else _clip_text(s, 40)
 
 def _apply_retroactive_streaming(
@@ -1100,7 +1110,7 @@ def _apply_retroactive_streaming(
             for raw_ln, mode, event_id, _, inner in _iter_jsonl_entries(jsonl_file, k_encs if k_encs else k_enc, strict=True):
                 if inner.get("kind") not in _EXEMPT_RULE_KINDS:
                     tag_dev, tag_eff, tag_src = resolve_event_tag(inner, compiled_rules)
-                    matched += 1 if tag_src != "tag_device" else 0
+                    matched += 1 if tag_src not in ("tag_device", "device_override") else 0
                     if tag_eff != tag_dev:
                         updated += 1
                         if fout is not None:
@@ -1136,24 +1146,20 @@ def _emit_agent_ok(data: Any, next_cursor: str | None = None, truncated: bool = 
     sys.stdout.write(one_line_json({"ok": True, "data": data, "next_cursor": next_cursor, "truncated": bool(truncated), "stats": stats or {}}) + "\n")
 
 def _emit_error(exc: NaruError, agent: bool) -> None:
-    if not agent:
-        sys.stderr.write(f"error: {exc}\n")
-        return
+    if not agent: sys.stderr.write(f"error: {exc}\n"); return
     msg = str(exc)
-    if "NARU_KEY" in msg or ("key" in msg.lower() and isinstance(exc, NaruCryptoError)):
-        code, action = "KEY_ERROR", "Set NARU_KEY (or NARU_KEYRING) env var and run doctor --agent"
-    elif isinstance(exc, NaruCryptoError):
-        code, action = "CRYPTO_ERROR", "Verify NARU_KEY/NARU_KEYRING and archive integrity with doctor --agent"
-    elif isinstance(exc, NaruValidationError):
-        code, action = "VALIDATION_ERROR", "Check flags/payload against --schema and retry"
-    else:
-        code, action = "NARU_ERROR", "Run doctor --agent to inspect archive health"
+    if "NARU_KEY" in msg or ("key" in msg.lower() and isinstance(exc, NaruCryptoError)): code, action = "KEY_ERROR", "Set NARU_KEY (or NARU_KEYRING) env var and run doctor --agent"
+    elif isinstance(exc, NaruCryptoError): code, action = "CRYPTO_ERROR", "Verify NARU_KEY/NARU_KEYRING and archive integrity with doctor --agent"
+    elif isinstance(exc, NaruValidationError): code, action = "VALIDATION_ERROR", "Check flags/payload against --schema and retry"
+    else: code, action = "NARU_ERROR", "Run doctor --agent to inspect archive health"
     sys.stderr.write(one_line_json({"ok": False, "error": {"code": code, "message": msg, "next_action": action}}) + "\n")
 
-def _build_schema_registry() -> dict[str, Any]:
+def _build_schema_registry(custom_tags: list[str] | None = None) -> dict[str, Any]:
+    ct = list(custom_tags or [])
     return {
         "schema_version": SCHEMA_VERSION, "kit_version": KIT_VERSION, "contract_version": 1,
-        "tags": list(DEFAULT_TAGS), "tag_regex": TAG_PATTERN.pattern,
+        "builtin_tags": list(DEFAULT_TAGS), "custom_tags": ct, "tags": list(DEFAULT_TAGS) + ct, "tag_regex": TAG_PATTERN.pattern,
+        "tag_sources": ["user_pin", "exact", "channel_any_sender", "pkg_any", "contains", "regex", "device_override", "tag_device"],
         "custom_tag_boundary": "Built-in tags are universal defaults; custom tags match tag_regex and live in user/AI rules only.",
         "protected_ignore_packages": sorted(PROTECTED_IGNORE_PACKAGES), "specificity_precedence": list(SPECIFICITY_ORDER),
         "phone_overrides": {"id": PHONE_OVERRIDES_ID, "max_entries": PHONE_OVERRIDES_MAX_ENTRIES, "max_bytes": PHONE_OVERRIDES_MAX_BYTES, "write_mode": "r+b_in_place"},
@@ -1178,27 +1184,20 @@ def _cap_by_bytes(items: list[dict[str, Any]], max_bytes: int | None, fields: li
     for item in items:
         out_obj = {f: item.get(f) for f in fields} if fields else item
         size = len((one_line_json(out_obj) + "\n").encode("utf-8"))
-        if max_bytes is not None and emitted and used + size > max_bytes:
-            truncated = True
-            break
-        emitted.append(out_obj)
-        used += size
-        last_raw = item
+        if max_bytes is not None and emitted and used + size > max_bytes: truncated = True; break
+        emitted.append(out_obj); used += size; last_raw = item
     return emitted, used, truncated, last_raw
 
 def _parse_cursor(cursor: str | None) -> tuple[int, str] | None:
-    if not cursor:
-        return None
-    if ":" not in cursor:
-        raise NaruValidationError("Invalid --cursor format (expected <ts_ms:id>)")
+    if not cursor: return None
+    if ":" not in cursor: raise NaruValidationError("Invalid --cursor format (expected <ts_ms:id>)")
     ts_s, eid = cursor.split(":", 1)
-    try:
-        return int(ts_s), eid
-    except ValueError as exc:
-        raise NaruValidationError("Invalid --cursor timestamp (expected integer ts_ms)") from exc
+    try: return int(ts_s), eid
+    except ValueError as exc: raise NaruValidationError("Invalid --cursor timestamp (expected integer ts_ms)") from exc
 
 def cmd_query(args: argparse.Namespace) -> int:
-    root, k_encs = Path(args.root), [item[1] for item in resolve_keyring(args.key)]
+    root, keyring = Path(args.root), resolve_keyring(args.key)
+    k_encs, kfp = [item[1] for item in keyring], _kfp_for_keyring(keyring)
     target_tz = _resolve_tz(getattr(args, "tz", None)) if getattr(args, "tz", None) else None
     since_b = parse_time_bound(args.since, is_until=False, target_tz=target_tz) if args.since else None
     until_b = parse_time_bound(args.until, is_until=True, target_tz=target_tz) if args.until else None
@@ -1209,15 +1208,17 @@ def cmd_query(args: argparse.Namespace) -> int:
         raise NaruValidationError("--limit must be >= 0")
     rulebook = load_rulebook(root, k_encs) if (not args.no_rules and rules_file_path(root).is_file()) else {}
     compiled_rules, applied_fb = [compile_rule(r) for r in rulebook.get("rules", [])], {str(x) for x in rulebook.get("applied_feedback_ids", [])}
+    cache_meta: dict[str, int] = {"uncl_count": 0}
     raw_events, cache_hits, skip_info = _iter_archive_events(
         root, k_encs, since_b, until_b, args.strict_encrypted, args.no_cache,
-        strict=bool(getattr(args, "strict", False)), target_tz=target_tz,
+        strict=bool(getattr(args, "strict", False)), target_tz=target_tz, kfp=kfp,
+        compiled_rules=compiled_rules, required_tag=args.tag,
+        require_no_feedback_on_skip=not args.no_rules, cache_meta_out=cache_meta,
     )
-    results, needle, fb_cnt, uncl_cnt = [], (args.app.lower() if args.app else ""), 0, 0
+    results, needle, fb_cnt, uncl_cnt = [], (args.app.lower() if args.app else ""), 0, cache_meta["uncl_count"]
     for event_id, inner in raw_events:
         view = _event_view(event_id, inner)
-        base_tag = str(view.get("tag") or "unclassified")
-        tag_dev, tag_eff, tag_src = resolve_event_tag(view, compiled_rules) if compiled_rules else (base_tag, base_tag, "tag_device")
+        tag_dev, tag_eff, tag_src = resolve_event_tag(view, compiled_rules)
         view.update({"tag_device": tag_dev, "tag_effective": tag_eff, "tag_source": tag_src, "tag": tag_eff})
         if inner.get("kind") == "tag_feedback": fb_cnt += int(bool(event_id) and event_id not in applied_fb)
         elif inner.get("kind") not in _EXEMPT_RULE_KINDS and tag_eff == "unclassified": uncl_cnt += 1
@@ -1255,7 +1256,8 @@ def cmd_query(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 def cmd_cluster(args: argparse.Namespace) -> int:
-    root, k_encs = Path(args.root), [item[1] for item in resolve_keyring(args.key)]
+    root, keyring = Path(args.root), resolve_keyring(args.key)
+    k_encs, kfp = [item[1] for item in keyring], _kfp_for_keyring(keyring)
     target_tz = _resolve_tz(getattr(args, "tz", None)) if getattr(args, "tz", None) else None
     since_b = parse_time_bound(args.since, is_until=False, target_tz=target_tz) if args.since else None
     until_b = parse_time_bound(args.until, is_until=True, target_tz=target_tz) if args.until else None
@@ -1265,7 +1267,8 @@ def cmd_cluster(args: argparse.Namespace) -> int:
     applied_fb = {str(x) for x in rulebook.get("applied_feedback_ids", [])}
     raw_events, cache_hits, skip_info = _iter_archive_events(
         root, k_encs, since_b, until_b, args.strict_encrypted, args.no_cache,
-        strict=bool(getattr(args, "strict", False)), target_tz=target_tz,
+        strict=bool(getattr(args, "strict", False)), target_tz=target_tz, kfp=kfp,
+        compiled_rules=compiled_rules, required_tag=args.tag or None, require_no_feedback_on_skip=True,
     )
     fb_by_pc: dict[tuple[str, str], list[str]] = {}
     clusters: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -1312,23 +1315,20 @@ def cmd_cluster(args: argparse.Namespace) -> int:
 
 def cmd_decrypt_audio(args: argparse.Namespace) -> int:
     keyring = resolve_keyring(args.key)
-    if not keyring:
-        raise NaruCryptoError("NARU_KEY is required for decrypt-audio")
+    if not keyring: raise NaruCryptoError("NARU_KEY is required for decrypt-audio")
     total = decrypt_audio_file(Path(args.input), Path(args.output), keyring[0][1])
-    if _is_agent(args):
-        _emit_agent_ok({"output": args.output, "bytes": total})
-    else:
-        sys.stdout.write(f"Decrypted {total} bytes -> {args.output}\n")
+    _emit_agent_ok({"output": args.output, "bytes": total}) if _is_agent(args) else sys.stdout.write(f"Decrypted {total} bytes -> {args.output}\n")
     return EXIT_OK
 
 def cmd_pending_feedback(args: argparse.Namespace) -> int:
-    root, k_encs = Path(args.root), [item[1] for item in resolve_keyring(args.key)]
+    root, keyring = Path(args.root), resolve_keyring(args.key)
+    k_encs, kfp = [item[1] for item in keyring], _kfp_for_keyring(keyring)
     target_tz = _resolve_tz(getattr(args, "tz", None)) if getattr(args, "tz", None) else None
     since_b = parse_time_bound(args.since, is_until=False, target_tz=target_tz) if args.since else None
     applied = {str(x) for x in (load_rulebook(root, k_encs) if rules_file_path(root).is_file() else {}).get("applied_feedback_ids", [])}
     raw_events, cache_hits, skip_info = _iter_archive_events(
         root, k_encs, since_b, None, args.strict_encrypted, args.no_cache,
-        strict=bool(getattr(args, "strict", False)), target_tz=target_tz,
+        strict=bool(getattr(args, "strict", False)), target_tz=target_tz, kfp=kfp, only_feedback=True,
     )
     pending = [_event_view(eid, inner) for eid, inner in raw_events if inner.get("kind") == "tag_feedback" and (not eid or eid not in applied)]
     pending.sort(key=lambda e: int(e.get("ts_ms", 0)))
@@ -1400,25 +1400,18 @@ def _upsert_rules(root: Path, specs: list[dict[str, Any]], args: argparse.Namesp
     return {"dry_run": False, "rule_id": built[0]["id"] if len(built) == 1 else None, "rule_ids": [r["id"] for r in built], "rules_added": added, "rules_deduplicated": dedup, "rules_path": str(saved_path), "phone_overrides": proj, "retroactive": bool(args.retroactive), "matched_events": matched, "updated_events": updated, "updated_files": updated_files}
 
 def _emit_summary(args: argparse.Namespace, summary: dict[str, Any]) -> int:
-    if _is_agent(args):
-        _emit_agent_ok(summary)
-    else:
-        sys.stdout.write(one_line_json(summary) + "\n")
+    _emit_agent_ok(summary) if _is_agent(args) else sys.stdout.write(one_line_json(summary) + "\n")
     return EXIT_OK
 
 def cmd_add_rule(args: argparse.Namespace) -> int:
-    spec = {"tag": args.tag, "pkg": args.pkg, "channel_id": args.channel, "sender": args.sender, "contains": args.contains, "pattern": args.pattern, "feedback_id": args.feedback_id}
-    return _emit_summary(args, _upsert_rules(Path(args.root), [spec], args))
+    return _emit_summary(args, _upsert_rules(Path(args.root), [{"tag": args.tag, "pkg": args.pkg, "channel_id": args.channel, "sender": args.sender, "contains": args.contains, "pattern": args.pattern, "feedback_id": args.feedback_id}], args))
 
 def cmd_apply_rules(args: argparse.Namespace) -> int:
     raw = sys.stdin.read() if args.batch == "-" else Path(args.batch).read_text(encoding="utf-8")
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise NaruValidationError(f"Invalid batch JSON: {exc}") from exc
+    try: parsed = json.loads(raw)
+    except json.JSONDecodeError as exc: raise NaruValidationError(f"Invalid batch JSON: {exc}") from exc
     specs = parsed["rules"] if (isinstance(parsed, dict) and isinstance(parsed.get("rules"), list)) else (parsed if isinstance(parsed, list) else None)
-    if not specs:
-        raise NaruValidationError("Batch JSON must be a non-empty list or {'rules': [...]}")
+    if not specs: raise NaruValidationError("Batch JSON must be a non-empty list or {'rules': [...]}")
     return _emit_summary(args, _upsert_rules(Path(args.root), specs, args))
 
 def cmd_list_rules(args: argparse.Namespace) -> int:
@@ -1434,20 +1427,16 @@ def cmd_list_rules(args: argparse.Namespace) -> int:
 
 def cmd_delete_rule(args: argparse.Namespace) -> int:
     root, keyring = Path(args.root), resolve_keyring(args.key)
-    if not keyring:
-        raise NaruCryptoError("NARU_KEY is required for delete-rule")
+    if not keyring: raise NaruCryptoError("NARU_KEY is required for delete-rule")
     k_enc, k_mac, k_encs = keyring[0][1], keyring[0][2], [i[1] for i in keyring]
     rulebook = load_rulebook(root, k_encs)
     rules, target_id = list(rulebook.get("rules", [])), args.id.strip()
     remaining = [r for r in rules if str(r.get("id")) != target_id]
-    if len(remaining) == len(rules):
-        raise NaruValidationError(f"Rule id not found: {target_id}")
-    if args.dry_run:
-        return _emit_summary(args, {"dry_run": True, "deleted_id": target_id, "remaining_rules": len(remaining)})
+    if len(remaining) == len(rules): raise NaruValidationError(f"Rule id not found: {target_id}")
+    if args.dry_run: return _emit_summary(args, {"dry_run": True, "deleted_id": target_id, "remaining_rules": len(remaining)})
     rulebook["rules"] = remaining
     saved_path = save_rulebook(root, rulebook, k_enc, k_mac)
-    proj = project_phone_overrides(root, remaining, k_enc, k_encs, args.approve_ignore)
-    return _emit_summary(args, {"dry_run": False, "deleted_id": target_id, "remaining_rules": len(remaining), "rules_path": str(saved_path), "phone_overrides": proj})
+    return _emit_summary(args, {"dry_run": False, "deleted_id": target_id, "remaining_rules": len(remaining), "rules_path": str(saved_path), "phone_overrides": project_phone_overrides(root, remaining, k_enc, k_encs, args.approve_ignore)})
 
 def _probe_sample_decrypt(files: list[Path], k_encs: list[bytes], max_lines: int = 5) -> dict[str, Any]:
     if not files:
@@ -1519,8 +1508,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         next_actions.append("Verify NARU_KEY / NARU_KEYRING for recent event archive")
     if key_valid and (not r_path.is_file() or (rule_count or 0) == 0):
         next_actions.extend(["Read AGENTS.md for Naru's 3-step self-improvement loop", "Run: python tools/naru_read.py cluster --root <archive> --tag unclassified --agent"])
+    custom_tags = _discover_custom_tags(root, k_encs)
     report = {
         "root": str(root), "kit_version": KIT_VERSION, "schema_version": SCHEMA_VERSION,
+        "builtin_tags": list(DEFAULT_TAGS), "custom_tags": custom_tags,
         "key_valid": key_valid, "kfp": kfp, "keyring_count": len(keyring), "key_error": key_err,
         "sample_decrypt": sample_decrypt, "meta": meta_info,
         "rules_exists": r_path.is_file(), "rule_count": rule_count, "rules_error": rules_err,
@@ -1540,6 +1531,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"phone_overrides : exists={po_status['exists']} valid={po_status['valid']} rev={po_status['rev']} entries={po_status['entry_count']} bytes={po_status['bytes']}\n"
         f"archive_days    : {len(files)} ({report['oldest_day']} .. {report['newest_day']})\n"
         f"cache           : {cache_path} (exists={report['cache_exists']})\n"
+        + (f"custom_tags     : {', '.join(custom_tags)}\n" if custom_tags else "")
         + (f"next_actions    : {' | '.join(next_actions)}\n" if next_actions else "")
     )
     return EXIT_OK
@@ -1548,6 +1540,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="naru_read.py", description="Naru v2.1 AI Reader SDK & encrypted archive CLI")
     parser.add_argument("--agent", action="store_true", help="Emit JSON envelope on stdout/stderr")
     parser.add_argument("--schema", action="store_true", help="Print static JSON schema registry and exit")
+    parser.add_argument("--root", default=None, help="Optional archive root for --schema custom_tags")
+    parser.add_argument("--key", default=None, help="Optional NARU_KEY for --schema custom_tags")
     parser.add_argument("--version", action="store_true", help="Print kit/schema version and exit")
     sub = parser.add_subparsers(dest="command", required=False)
     pq, pc = sub.add_parser("query", help="Query events"), sub.add_parser("cluster", help="Cluster events")
@@ -1594,7 +1588,11 @@ def main(argv: list[str] | None = None) -> int:
         _emit_agent_ok(info) if agent else sys.stdout.write(f"naru_read.py kit/{KIT_VERSION} schema/{SCHEMA_VERSION}\n")
         return EXIT_OK
     if args.schema:
-        schema = _build_schema_registry()
+        ct: list[str] = []
+        if args.root:
+            try: ct = _discover_custom_tags(Path(args.root), [i[1] for i in resolve_keyring(args.key)])
+            except Exception: ct = []
+        schema = _build_schema_registry(ct)
         _emit_agent_ok(schema) if agent else sys.stdout.write(one_line_json(schema) + "\n")
         return EXIT_OK
     if not args.command:

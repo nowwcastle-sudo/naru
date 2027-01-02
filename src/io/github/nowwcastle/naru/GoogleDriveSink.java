@@ -24,7 +24,7 @@ import javax.crypto.AEADBadTagException;
 
 public final class GoogleDriveSink implements StorageSink {
 
-    public static final int KIT_VERSION = 5;
+    public static final int KIT_VERSION = 6;
     private static final long FOLDER_CACHE_TTL_MS = 6L * 3600_000L;
     private static final long OVERRIDES_PULL_TTL_MS = 6L * 3600_000L;
     private static final int MAX_FOLDER_CACHE_ENTRIES = 256;

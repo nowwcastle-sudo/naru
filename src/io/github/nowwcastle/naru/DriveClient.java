@@ -60,6 +60,18 @@ public final class DriveClient {
         }
     }
 
+    public static final class ChildItem {
+        public final String id;
+        public final String name;
+        public final boolean folder;
+
+        public ChildItem(String id, String name, boolean folder) {
+            this.id = id;
+            this.name = name;
+            this.folder = folder;
+        }
+    }
+
     public static final class FileMeta {
         public final String id;
         public final String modifiedTime;
@@ -261,6 +273,120 @@ public final class DriveClient {
                     0L);
         }
         return r.bytes;
+    }
+
+    public List<ChildItem> listChildren(String parentId) throws IOException {
+        String safeParent = requireSafeFileId(parentId);
+        List<ChildItem> out = new java.util.ArrayList<ChildItem>();
+        String pageToken = "";
+        for (int page = 0; page < 50; page++) {
+            String q = DriveRules.queryLiteral(safeParent) + " in parents and trashed = false";
+            String path = "/drive/v3/files?pageSize=200&fields="
+                    + urlEnc("nextPageToken,files(id,name,mimeType)")
+                    + "&q=" + urlEnc(q);
+            if (!pageToken.isEmpty()) {
+                path = path + "&pageToken=" + urlEnc(pageToken);
+            }
+            Reply r = call("GET", path, null);
+            Map<String, Object> obj = parseObjectSafe(r.body);
+            List<Object> files = MiniJson.list(obj, "files");
+            if (files != null) {
+                for (Object item : files) {
+                    if (item instanceof Map) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> m = (Map<String, Object>) item;
+                        String id = MiniJson.str(m, "id", "");
+                        String name = MiniJson.str(m, "name", "");
+                        String mime = MiniJson.str(m, "mimeType", "");
+                        if (!id.isEmpty() && !name.isEmpty()) {
+                            out.add(new ChildItem(id, name, FOLDER_MIME.equals(mime)));
+                        }
+                    }
+                }
+            }
+            String next = obj == null ? "" : MiniJson.str(obj, "nextPageToken", "").trim();
+            if (next.isEmpty()) {
+                break;
+            }
+            pageToken = next;
+        }
+        return out;
+    }
+
+    public void downloadToFile(String fileId, java.io.File dst) throws IOException {
+        String safeId = requireSafeFileId(fileId);
+        String path = "/drive/v3/files/" + urlEnc(safeId) + "?alt=media";
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String bearer = token(attempt == 0 ? null : accessToken);
+            HttpURLConnection http = open("GET", apiBase + path);
+            http.setRequestProperty("Authorization", "Bearer " + bearer);
+            try {
+                int status = http.getResponseCode();
+                if (status == 401 && attempt == 0) {
+                    continue;
+                }
+                if (status / 100 != 2) {
+                    InputStream errIn = http.getErrorStream();
+                    String errBody = "";
+                    if (errIn != null) {
+                        try (InputStream s = errIn) {
+                            errBody = new String(DriveRules.readUpTo(s, MAX_BODY_BYTES), StandardCharsets.UTF_8);
+                        }
+                    }
+                    throw new Reply(status, errBody, null,
+                            EventRules.retryAfterMs(http.getHeaderField("Retry-After"))).toException();
+                }
+                try (InputStream in = http.getInputStream();
+                     java.io.FileOutputStream fos = new java.io.FileOutputStream(dst, false)) {
+                    byte[] buf = new byte[COPY_BUFFER];
+                    int r;
+                    while ((r = in.read(buf)) >= 0) {
+                        if (r > 0) {
+                            fos.write(buf, 0, r);
+                        }
+                    }
+                    fos.getFD().sync();
+                }
+                return;
+            } finally {
+                http.disconnect();
+            }
+        }
+        throw new DriveException(401, "Drive download unauthorized", 0L);
+    }
+
+    public void uploadFile(String sessionUri, java.io.File src) throws IOException {
+        long total = src.length();
+        long offset = 0L;
+        for (int tries = 0; tries < 8; tries++) {
+            long res;
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(src)) {
+                res = put(sessionUri, fis, total, offset, 0);
+            }
+            if (res == -1L) {
+                return;
+            }
+            if (res <= offset || res > total) {
+                throw new DriveException(DriveException.LOCAL,
+                        "Resumable upload stalled at offset " + offset + " -> " + res, 0L);
+            }
+            offset = res;
+        }
+        throw new DriveException(DriveException.LOCAL, "Resumable upload exceeded max retries", 0L);
+    }
+
+    public void deleteFilePermanently(String fileId) throws IOException {
+        String safeId = requireSafeFileId(fileId);
+        String path = "/drive/v3/files/" + urlEnc(safeId);
+        String used = token(null);
+        Reply r = send("DELETE", path, null, used);
+        if (r.status == 401) {
+            r = send("DELETE", path, null, token(used));
+        }
+        if (r.status == 404 || r.status == 200 || r.status == 204) {
+            return;
+        }
+        throw r.toException();
     }
 
     public String startCreate(String id, String parentId, String name, String mimeType, long totalBytes)

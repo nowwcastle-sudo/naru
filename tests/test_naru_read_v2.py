@@ -488,18 +488,133 @@ class NaruReadV2Tests(unittest.TestCase):
 
             r_ver = _run_cli(["--version"])
             self.assertEqual(r_ver.returncode, 0)
-            self.assertIn("kit/5", r_ver.stdout)
+            self.assertIn("kit/6", r_ver.stdout)
 
             r_sch = _run_cli(["--schema"])
             sch = json.loads(r_sch.stdout.strip())
-            self.assertEqual(len(sch["tags"]), 11)
-            for tag in ("call", "email", "schedule", "social"):
+            self.assertEqual(len(sch["tags"]), 15)
+            for tag in ("call", "email", "schedule", "work", "social", "media", "news", "health"):
                 self.assertIn(tag, sch["tags"])
+            self.assertIn("rekey", sch["commands"])
 
             p_a = naru_read._cache_db_path(root_a)
             p_b = naru_read._cache_db_path(root_b)
             self.assertNotEqual(p_a, p_b)
             self.assertTrue(p_a.name.startswith("meta_"))
+
+    def test_keyring_rotation_decrypts_old_and_new_events_and_audio(self) -> None:
+        import io
+        key_a_str, _, k_enc_a, k_mac_a = _make_key(71)
+        key_b_str, _, k_enc_b, k_mac_b = _make_key(72)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "archive"
+            ev_path = root / "2027-01" / "events" / "2027-01-02.jsonl"
+            ts_ms = int(dt.datetime(2027, 1, 2, 1, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+            _write_encrypted_event(ev_path, k_enc_a, k_mac_a, "old-1", ts_ms, title="PreRotation")
+            _write_encrypted_event(ev_path, k_enc_b, k_mac_b, "new-1", ts_ms + 1000, title="PostRotation")
+            naru_read.save_rulebook(root, {"rules": [
+                {"id": "r_old", "tag": "payment", "pkg": "com.bank.old", "channel_id": "", "sender": "", "contains": "", "pattern": ""},
+            ], "applied_feedback_ids": []}, k_enc_a, k_mac_a)
+
+            audio_a = root / "old.m4a.naru"
+            audio_b = root / "new.m4a.naru"
+            out_a = Path(tmp) / "old.m4a"
+            out_b = Path(tmp) / "new.m4a"
+            plain_a, plain_b = b"OLD_AUDIO_BYTES_1234" * 50, b"NEW_AUDIO_BYTES_5678" * 50
+            with audio_a.open("wb") as fh:
+                naru_read.encrypt_audio_stream(io.BytesIO(plain_a), fh, k_enc_a)
+            with audio_b.open("wb") as fh:
+                naru_read.encrypt_audio_stream(io.BytesIO(plain_b), fh, k_enc_b)
+
+            r_doc = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=key_b_str, keyring=key_a_str)
+            self.assertEqual(r_doc.returncode, 0, r_doc.stderr)
+            d = json.loads(r_doc.stdout.strip())["data"]
+            self.assertEqual(d["keyring_count"], 2)
+            self.assertEqual(d["sample_decrypt"]["status"], "ok")
+            self.assertEqual(d["rule_count"], 1)
+
+            r_q = _run_cli(["query", "--root", str(root), "--agent", "--no-cache"], key=key_b_str, keyring=key_a_str)
+            self.assertEqual(r_q.returncode, 0, r_q.stderr)
+            titles = {e["title"] for e in json.loads(r_q.stdout.strip())["data"]}
+            self.assertEqual(titles, {"PreRotation", "PostRotation"})
+
+            r_aa = _run_cli(["decrypt-audio", "--input", str(audio_a), "--output", str(out_a), "--agent"], key=key_b_str, keyring=key_a_str)
+            self.assertEqual(r_aa.returncode, 0, r_aa.stderr)
+            self.assertEqual(out_a.read_bytes(), plain_a)
+
+            r_ab = _run_cli(["decrypt-audio", "--input", str(audio_b), "--output", str(out_b), "--agent"], key=key_b_str, keyring=key_a_str)
+            self.assertEqual(r_ab.returncode, 0, r_ab.stderr)
+            self.assertEqual(out_b.read_bytes(), plain_b)
+
+            r_bad = _run_cli(["decrypt-audio", "--input", str(audio_a), "--output", str(out_a), "--agent"], key=key_b_str)
+            self.assertNotEqual(r_bad.returncode, 0)
+
+    def test_rekey_reencrypts_archive_and_invalidates_leaked_old_key(self) -> None:
+        import io
+        key_a_str, mk_a, k_enc_a, k_mac_a = _make_key(81)
+        key_b_str, mk_b, k_enc_b, k_mac_b = _make_key(82)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "archive"
+            ev_path = root / "2027-01" / "events" / "2027-01-01.jsonl"
+            ts_ms = int(dt.datetime(2027, 1, 1, 3, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+            _write_encrypted_event(ev_path, k_enc_a, k_mac_a, "ev-old-1", ts_ms, title="OldSecret")
+            _write_encrypted_event(ev_path, k_enc_b, k_mac_b, "ev-new-1", ts_ms + 1000, title="NewSecret")
+            rec_path = root / "2027-01" / "recordings" / "call.m4a.naru"
+            rec_path.parent.mkdir(parents=True, exist_ok=True)
+            plain_audio = b"MULTI_CHUNK_AUDIO_" * 9000  # > 130 KB (3 encrypted chunks)
+            with rec_path.open("wb") as fh:
+                naru_read.encrypt_audio_stream(io.BytesIO(plain_audio), fh, k_enc_a)
+            naru_read.save_rulebook(root, {"rules": [
+                {"id": "r1", "tag": "health", "pkg": "com.sec.android.app.shealth", "channel_id": "", "sender": "", "contains": "", "pattern": ""},
+            ], "applied_feedback_ids": ["fb-1"]}, k_enc_a, k_mac_a)
+            po_path = naru_read.phone_overrides_file_path(root)
+            po_path.parent.mkdir(parents=True, exist_ok=True)
+            po_payload = {"ts_ms": ts_ms, "rev": 3, "entries": [{"k": "com.example.app|*|*", "t": "work", "u": ts_ms, "d": False}]}
+            po_path.write_text(naru_read.encrypt_line(po_payload, naru_read.PHONE_OVERRIDES_ID, k_enc_a) + "\n", encoding="utf-8")
+            (root / "_meta.json").write_text(json.dumps({"format_version": 1, "kit_version": 6, "connector": "gdrive", "kfp": naru_read.compute_key_fingerprint(mk_a)}), encoding="utf-8")
+
+            # Dry run leaves archive untouched (old key still reads rulebook)
+            r_dry = _run_cli(["rekey", "--root", str(root), "--replace-files", "--dry-run", "--agent"], key=key_b_str, keyring=key_a_str)
+            self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+            d_dry = json.loads(r_dry.stdout.strip())["data"]
+            self.assertTrue(d_dry["dry_run"])
+            self.assertEqual(d_dry["rekeyed_lines"], 2)
+            self.assertEqual(d_dry["audio_files"], 1)
+            self.assertFalse(d_dry["verified_new_key_only"])
+            self.assertEqual(len(naru_read.load_rulebook(root, [k_enc_a])["rules"]), 1)
+
+            # Real rekey replaces files under new key only
+            r_rk = _run_cli(["rekey", "--root", str(root), "--replace-files", "--agent"], key=key_b_str, keyring=key_a_str)
+            self.assertEqual(r_rk.returncode, 0, r_rk.stderr)
+            d_rk = json.loads(r_rk.stdout.strip())["data"]
+            self.assertTrue(d_rk["verified_new_key_only"])
+            self.assertTrue(d_rk["rules_rekeyed"])
+            self.assertTrue(d_rk["phone_overrides_rekeyed"])
+            meta_after = json.loads((root / "_meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta_after["kfp"], naru_read.compute_key_fingerprint(mk_b))
+
+            # Leaked old key (key_a) MUST decrypt ZERO artifacts
+            out_bad = Path(tmp) / "bad.m4a"
+            self.assertNotEqual(_run_cli(["query", "--root", str(root), "--strict", "--agent", "--no-cache"], key=key_a_str).returncode, 0)
+            self.assertNotEqual(_run_cli(["decrypt-audio", "--input", str(rec_path), "--output", str(out_bad), "--agent"], key=key_a_str).returncode, 0)
+            with self.assertRaises(naru_read.NaruCryptoError):
+                naru_read.load_rulebook(root, [k_enc_a])
+            with self.assertRaises(naru_read.NaruCryptoError):
+                naru_read.load_phone_overrides(root, [k_enc_a])
+
+            # New key ALONE (empty NARU_KEYRING) decrypts 100% of events, audio, rules, and phone_overrides
+            r_q = _run_cli(["query", "--root", str(root), "--strict", "--agent", "--no-cache"], key=key_b_str)
+            self.assertEqual(r_q.returncode, 0, r_q.stderr)
+            titles = {e["title"] for e in json.loads(r_q.stdout.strip())["data"]}
+            self.assertEqual(titles, {"OldSecret", "NewSecret"})
+            out_ok = Path(tmp) / "ok.m4a"
+            r_au = _run_cli(["decrypt-audio", "--input", str(rec_path), "--output", str(out_ok), "--agent"], key=key_b_str)
+            self.assertEqual(r_au.returncode, 0, r_au.stderr)
+            self.assertEqual(out_ok.read_bytes(), plain_audio)
+            self.assertEqual(len(naru_read.load_rulebook(root, [k_enc_b])["rules"]), 1)
+            po_after = naru_read.load_phone_overrides(root, [k_enc_b])
+            self.assertIsNotNone(po_after)
+            self.assertEqual(po_after["rev"], 4)
 
     def test_retroactive_refuses_today_unless_force_today(self) -> None:
         key_str, _, k_enc, k_mac = _make_key(41)

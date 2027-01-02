@@ -839,13 +839,17 @@ final class UiKit {
     }
 
     static void copyNaruKeyToClipboard(final Context c) {
-        final String key = Config.ensureNaruKey(c);
+        copySensitiveToClipboard(c, "NARU_KEY", Config.ensureNaruKey(c),
+                L.t("NARU_KEY를 클립보드에 복사했습니다 (60초 후 자동 삭제).", "NARU_KEY copied to clipboard (auto-clears in 60s)."));
+    }
+
+    static void copySensitiveToClipboard(final Context c, String clipLabel, final String secret, String toastMsg) {
         final ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) {
             Toast.makeText(c, L.t("클립보드를 사용할 수 없습니다.", "Clipboard unavailable."), Toast.LENGTH_SHORT).show();
             return;
         }
-        ClipData clip = ClipData.newPlainText("NARU_KEY", key);
+        ClipData clip = ClipData.newPlainText(clipLabel, secret);
         if (Build.VERSION.SDK_INT >= 33) {
             PersistableBundle extras = new PersistableBundle();
             extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
@@ -862,7 +866,7 @@ final class UiKit {
                         ClipData cur = mgr.getPrimaryClip();
                         if (cur != null && cur.getItemCount() > 0) {
                             CharSequence cs = cur.getItemAt(0).getText();
-                            if (cs != null && key.equals(cs.toString())) {
+                            if (cs != null && secret.equals(cs.toString())) {
                                 if (Build.VERSION.SDK_INT >= 28) {
                                     mgr.clearPrimaryClip();
                                 } else {
@@ -875,6 +879,6 @@ final class UiKit {
                 }
             }
         }, 60_000L);
-        Toast.makeText(c, L.t("NARU_KEY를 클립보드에 복사했습니다 (60초 후 자동 삭제).", "NARU_KEY copied to clipboard (auto-clears in 60s)."), Toast.LENGTH_SHORT).show();
+        Toast.makeText(c, toastMsg, Toast.LENGTH_SHORT).show();
     }
 }

@@ -228,7 +228,8 @@ final class SettingsTab {
         return L.aiOnboardingPrompt(
                 Config.isDriveConnected(c),
                 Config.isOneDriveConnected(c),
-                Config.webdavActive(c));
+                Config.webdavActive(c),
+                !Config.getNaruKeyring(c).isEmpty());
     }
 
     static String computeKeyFingerprint(Context c) {
@@ -1862,12 +1863,15 @@ final class SettingsTab {
         vault.addView(keyTv);
 
         if (!kfp.isEmpty()) {
+            List<String> retiredRing = Config.getNaruKeyring(c);
             TextView fpTv = new TextView(c);
             fpTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             fpTv.setTypeface(Typeface.MONOSPACE);
             fpTv.setFontFeatureSettings("tnum");
             fpTv.setTextColor(t.textMuted);
-            fpTv.setText("kfp " + kfp);
+            fpTv.setText(retiredRing.isEmpty()
+                    ? "kfp " + kfp
+                    : "kfp " + kfp + " · " + L.t("이전 키 보관함: " + retiredRing.size() + "개", "Previous keys: " + retiredRing.size()));
             LinearLayout.LayoutParams fpLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             fpLp.topMargin = UiKit.dp(c, 4);
@@ -1927,6 +1931,48 @@ final class SettingsTab {
             }
         });
         body.addView(genBtn, gLp);
+
+        List<String> ringKeys = Config.getNaruKeyring(c);
+        if (!ringKeys.isEmpty()) {
+            Button autoRekeyBtn = UiKit.makeActionButton(c, L.t("클라우드 자동 재암호화 및 이전 키 파기", "Re-encrypt Cloud & Purge Old Keys"), true, false, 8);
+            LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            arLp.topMargin = UiKit.dp(c, 8);
+            autoRekeyBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ArchiveRekeyTask.runWithProgressDialog(c, host);
+                }
+            });
+            body.addView(autoRekeyBtn, arLp);
+
+            LinearLayout leakRow = new LinearLayout(c);
+            leakRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams lrLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lrLp.topMargin = UiKit.dp(c, 8);
+
+            Button purgeBtn = UiKit.makeActionButton(c, L.t("이전 키 영구 파기", "Purge Old Keys"), false, true, 8);
+            purgeBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    confirmPurgeKeyring(c, host);
+                }
+            });
+            LinearLayout.LayoutParams lk1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lk1.rightMargin = UiKit.dp(c, 8);
+            leakRow.addView(purgeBtn, lk1);
+
+            Button histBtn = UiKit.makeActionButton(c, L.t("이전 키 복구", "History & Restore"), false, false, 8);
+            histBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showKeyHistoryDialog(c, host);
+                }
+            });
+            leakRow.addView(histBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            body.addView(leakRow, lrLp);
+        }
 
         addSubtleDivider(c, t, body);
 
@@ -2880,20 +2926,114 @@ final class SettingsTab {
                 .show();
     }
 
-    private static void confirmRegenerateKey(final Context c, final Host host) {
+    private static String buildRekeyPrompt(Context c) {
+        boolean gd = Config.isDriveConnected(c);
+        boolean od = Config.isOneDriveConnected(c);
+        boolean wd = Config.webdavActive(c);
+        int count = (gd ? 1 : 0) + (od ? 1 : 0) + (wd ? 1 : 0);
+        String rootHint = (count == 1 && od) ? "<OneDrive_AppFolder>"
+                : (count == 1) ? "./Naru_Archive"
+                : "<archive_root>";
+        return L.t("Naru 암호화 키 교체 후 과거 기록·녹음·규칙을 새 키로 재암호화해 줘(이 메시지에는 키 값을 포함하지 않음).\n1) 비밀금고(Secrets)에 새 키는 NARU_KEY로, 이전 키는 NARU_OLD_KEY(또는 NARU_KEYRING)로 등록해 두었어.\n2) 먼저 `python3 tools/naru_read.py rekey --root " + rootHint + " --replace-files --dry-run --agent`로 대상 파일 수를 확인해 줘.\n3) 이상 없으면 `python3 tools/naru_read.py rekey --root " + rootHint + " --replace-files --agent`를 실행해 모든 과거 기록·녹음·규칙을 새 키로 재암호화하고 구 파일을 교체해 줘.\n4) 결과에서 `verified_new_key_only: true`를 확인한 뒤, 비밀금고에서 이전 키를 삭제하고 폰의 '이전 키 영구 파기'와 클라우드 휴지통·버전 기록 비우기를 안내해 줘.", "Re-encrypt my existing Naru archive under the new encryption key (this message contains no secret keys).\n1) I stored the new key in Secrets as NARU_KEY and the old key(s) as NARU_OLD_KEY (or NARU_KEYRING).\n2) First preview with `python3 tools/naru_read.py rekey --root " + rootHint + " --replace-files --dry-run --agent`.\n3) Then run `python3 tools/naru_read.py rekey --root " + rootHint + " --replace-files --agent` to re-encrypt every past event log, recording, and rule file and replace old files.\n4) Confirm `verified_new_key_only: true`, then remind me to delete the old key from Secrets, tap 'Purge Old Keys' on the phone, and empty cloud Trash/version history.");
+    }
+
+    private static void confirmPurgeKeyring(final Context c, final Host host) {
+        int count = Config.getNaruKeyring(c).size();
         NaruTheme.newAlertDialog(c)
-                .setTitle(L.t("새 NARU_KEY 생성", "Generate New NARU_KEY"))
-                .setMessage(L.t("기존 암호화 기록과 AI 규칙을 계속 읽으려면 먼저 이전 키를 백업하세요. 새 키 생성 후 기록은 새 키로만 암호화·복호화됩니다. 계속 진행하시겠습니까?", "Back up your current key first if you need to read past logs or AI rules. Future logs and audio will use only the new key. Continue?"))
+                .setTitle(L.t("이전 키 영구 파기", "Purge Old Keys"))
+                .setMessage(L.t("보관 중인 이전 키 " + count + "개를 폰에서 완전히 삭제합니다. 아직 새 키로 재암호화하지 않은 과거 파일이 있다면 다시는 열 수 없습니다. 삭제하시겠습니까?", "Permanently erase " + count + " archived old key(s) from this phone. Any past files not yet re-encrypted will become permanently unreadable. Continue?"))
                 .setNegativeButton(L.t("취소", "Cancel"), null)
-                .setPositiveButton(L.t("생성", "Generate"), new DialogInterface.OnClickListener() {
+                .setPositiveButton(L.t("영구 파기", "Purge"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        Config.regenerateNaruKey(c);
-                        host.toast(L.t("새 NARU_KEY를 생성했습니다.", "Generated new NARU_KEY."));
+                        int removed = Config.purgeNaruKeyring(c);
+                        host.toast(L.t("이전 키 " + removed + "개를 영구 파기했습니다.", "Permanently purged " + removed + " old key(s)."));
                         host.refreshTab();
                     }
                 })
                 .show();
+    }
+
+    private static void confirmRegenerateKey(final Context c, final Host host) {
+        boolean hasCloud = Config.anyCloudConfigured(c);
+        AlertDialog.Builder b = NaruTheme.newAlertDialog(c)
+                .setTitle(L.t("새 NARU_KEY 생성", "Generate New NARU_KEY"))
+                .setMessage(hasCloud
+                        ? L.t("AI나 PC 도움 없이 나루 앱이 직접 기기 대기열과 연결된 클라우드의 모든 과거 기록·녹음·규칙을 새 키로 재암호화하고, 이전 파일과 이전 키를 자동으로 삭제합니다. 원격 규칙은 즉시 새 키만 신뢰합니다. 계속할까요?", "Naru will directly re-encrypt your local queue and all connected cloud logs, recordings, and rules under the new key without needing an AI or PC, then permanently delete old objects and purge the old key. Continue?")
+                        : L.t("새 키를 생성하고 기기 내부 대기열을 즉시 새 키로 재암호화합니다. 이전 키는 오프라인 백업 재암호화용으로만 임시 보관됩니다. 계속할까요?", "Generates a new key and immediately re-encrypts the local queue. The old key stays temporarily for offline backup re-encryption. Continue?"))
+                .setNegativeButton(L.t("취소", "Cancel"), null);
+        if (hasCloud) {
+            b.setNeutralButton(L.t("새 키만 생성", "Key Only"), new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    Config.regenerateNaruKey(c);
+                    BG_EXEC.execute(() -> {
+                        try { OutboxStore.get(c.getApplicationContext()).rekeyLocalEncryptedState(Config.getAllKeySets(c.getApplicationContext()), Config.getKeySet(c.getApplicationContext())); } catch (Exception ignored) {}
+                    });
+                    host.toast(L.t("새 NARU_KEY 적용 완료. 클라우드 재암호화를 진행하세요.", "New NARU_KEY active. Run cloud re-encryption when ready."));
+                    host.refreshTab();
+                }
+            });
+            b.setPositiveButton(L.t("생성 및 자동 재암호화", "Rotate & Re-encrypt"), new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    Config.regenerateNaruKey(c);
+                    ArchiveRekeyTask.runWithProgressDialog(c, host);
+                }
+            });
+        } else {
+            b.setPositiveButton(L.t("생성", "Generate"), new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    Config.regenerateNaruKey(c);
+                    BG_EXEC.execute(() -> {
+                        try { OutboxStore.get(c.getApplicationContext()).rekeyLocalEncryptedState(Config.getAllKeySets(c.getApplicationContext()), Config.getKeySet(c.getApplicationContext())); } catch (Exception ignored) {}
+                    });
+                    host.toast(L.t("새 NARU_KEY 생성 완료.", "New NARU_KEY active."));
+                    host.refreshTab();
+                }
+            });
+        }
+        b.show();
+    }
+
+    static void showKeyHistoryDialog(final Context c, final Host host) {
+        final List<String> ring = Config.getNaruKeyring(c);
+        if (ring.isEmpty()) {
+            host.toast(L.t("보관된 이전 키가 없습니다.", "No archived previous keys."));
+            return;
+        }
+        String[] labels = new String[ring.size()];
+        for (int i = 0; i < ring.size(); i++) {
+            String fp = "";
+            try {
+                fp = PhoneOverridesCodec.keyFingerprint(Crypto.parseKey(ring.get(i)));
+            } catch (Exception ignored) {
+            }
+            labels[i] = L.t("이전 키 #" + (i + 1) + " · kfp " + fp + " (복구)", "Key #" + (i + 1) + " · kfp " + fp + " (Restore)");
+        }
+        AlertDialog dialog = NaruTheme.newAlertDialog(c)
+                .setTitle(L.t("이전 키 보관함 (" + ring.size() + "개)", "Previous Keys (" + ring.size() + ")"))
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which >= 0 && which < ring.size()) {
+                            Config.setNaruKey(c, ring.get(which));
+                            host.toast(L.t("선택한 키를 활성 키로 복구했습니다 (기존 키는 보관함에 유지).", "Restored selected key as active (previous key kept in history)."));
+                            host.refreshTab();
+                        }
+                    }
+                })
+                .setNegativeButton(L.t("닫기", "Close"), null)
+                .setPositiveButton(L.t("묶음 복사", "Copy Keyring"), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        UiKit.copySensitiveToClipboard(c, "NARU_KEYRING", Config.getNaruKeyringCsv(c), L.t("NARU_KEYRING을 복사했습니다 (60초 후 자동 삭제).", "NARU_KEYRING copied (auto-clears in 60s)."));
+                    }
+                })
+                .create();
+        UiKit.applySecureFlag(dialog);
+        dialog.show();
     }
 
     static void showRevealKeyDialog(final Context c) {

@@ -44,6 +44,18 @@ public final class OneDriveClient {
         void onRefreshTokenRotated(String newRefreshToken);
     }
 
+    public static final class ChildItem {
+        public final String id;
+        public final String name;
+        public final boolean folder;
+
+        public ChildItem(String id, String name, boolean folder) {
+            this.id = id;
+            this.name = name;
+            this.folder = folder;
+        }
+    }
+
     public interface SessionCallback {
         void onSessionCreated(String uploadUrl);
     }
@@ -180,6 +192,125 @@ public final class OneDriveClient {
             }
         }
         throw new DriveException(401, "OneDrive unauthorized", 0L);
+    }
+
+    public synchronized java.util.List<ChildItem> listChildren(String relFolder) throws IOException {
+        java.util.List<ChildItem> out = new java.util.ArrayList<ChildItem>();
+        String enc = encodeAppRootPath(relFolder);
+        String nextUrl = enc.isEmpty()
+                ? graphBase + "/me/drive/special/approot/children?$top=200&$select=id,name,folder"
+                : graphBase + "/me/drive/special/approot:/" + enc + ":/children?$top=200&$select=id,name,folder";
+        for (int page = 0; page < 50 && nextUrl != null && !nextUrl.isEmpty(); page++) {
+            String fetchedNext = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                String tok = ensureAccessToken(attempt > 0);
+                HttpURLConnection conn = openConn(nextUrl, "GET", tok, READ_TIMEOUT_MS);
+                try {
+                    int code = conn.getResponseCode();
+                    if (code == 404) {
+                        drainQuietly(conn.getErrorStream());
+                        return out;
+                    }
+                    if (code == 401 && attempt == 0) {
+                        drainQuietly(conn.getErrorStream());
+                        continue;
+                    }
+                    if (code >= 200 && code < 300) {
+                        Map<String, Object> m = MiniJson.parseObject(readUtf8(conn.getInputStream()));
+                        List<Object> vals = MiniJson.list(m, "value");
+                        if (vals != null) {
+                            for (Object o : vals) {
+                                if (o instanceof Map) {
+                                    @SuppressWarnings("unchecked")
+                                    Map<String, Object> im = (Map<String, Object>) o;
+                                    String id = MiniJson.str(im, "id", "");
+                                    String name = MiniJson.str(im, "name", "");
+                                    boolean isDir = im.containsKey("folder") && im.get("folder") != null;
+                                    if (!id.isEmpty() && !name.isEmpty()) {
+                                        out.add(new ChildItem(id, name, isDir));
+                                    }
+                                }
+                            }
+                        }
+                        fetchedNext = MiniJson.str(m, "@odata.nextLink", "").trim();
+                        break;
+                    }
+                    long retryAfter = EventRules.retryAfterMs(conn.getHeaderField("Retry-After"));
+                    drainQuietly(conn.getErrorStream());
+                    throw new DriveException(code, "OneDrive listChildren failed (HTTP " + code + ")", retryAfter);
+                } finally {
+                    conn.disconnect();
+                }
+            }
+            nextUrl = fetchedNext;
+        }
+        return out;
+    }
+
+    public synchronized boolean downloadToFile(String relPath, File dst) throws IOException {
+        String url = graphBase + "/me/drive/special/approot:/" + encodeAppRootPath(relPath) + ":/content";
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String tok = ensureAccessToken(attempt > 0);
+            HttpURLConnection conn = openConn(url, "GET", tok, UPLOAD_TIMEOUT_MS);
+            conn.setInstanceFollowRedirects(true);
+            try {
+                int code = conn.getResponseCode();
+                if (code == 404) {
+                    drainQuietly(conn.getErrorStream());
+                    return false;
+                }
+                if (code == 401 && attempt == 0) {
+                    drainQuietly(conn.getErrorStream());
+                    continue;
+                }
+                if (code >= 200 && code < 300) {
+                    try (InputStream in = conn.getInputStream();
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(dst, false)) {
+                        byte[] buf = new byte[64 * 1024];
+                        int r;
+                        while ((r = in.read(buf)) >= 0) {
+                            if (r > 0) {
+                                fos.write(buf, 0, r);
+                            }
+                        }
+                        fos.getFD().sync();
+                    }
+                    return true;
+                }
+                long retryAfter = EventRules.retryAfterMs(conn.getHeaderField("Retry-After"));
+                drainQuietly(conn.getErrorStream());
+                throw new DriveException(code, "OneDrive download failed (HTTP " + code + ")", retryAfter);
+            } finally {
+                conn.disconnect();
+            }
+        }
+        throw new DriveException(401, "OneDrive unauthorized", 0L);
+    }
+
+    public synchronized void deleteItemById(String itemId) throws IOException {
+        if (itemId == null || itemId.trim().isEmpty()) {
+            return;
+        }
+        String url = graphBase + "/me/drive/items/" + encPathSegment(itemId.trim());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String tok = ensureAccessToken(attempt > 0);
+            HttpURLConnection conn = openConn(url, "DELETE", tok, READ_TIMEOUT_MS);
+            try {
+                int code = conn.getResponseCode();
+                if (code == 401 && attempt == 0) {
+                    drainQuietly(conn.getErrorStream());
+                    continue;
+                }
+                if (code == 404 || code == 200 || code == 204) {
+                    drainQuietly(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                    return;
+                }
+                drainQuietly(conn.getErrorStream());
+                throw new DriveException(code, "OneDrive delete failed (HTTP " + code + ")", 0L);
+            } finally {
+                conn.disconnect();
+            }
+        }
     }
 
     private void ensureAppRoot(boolean force) throws IOException {

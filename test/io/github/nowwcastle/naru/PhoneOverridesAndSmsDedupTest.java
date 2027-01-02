@@ -67,6 +67,41 @@ public final class PhoneOverridesAndSmsDedupTest {
                 PhoneOverridesCodec.parseEncryptedBytes(ks, env.getBytes(StandardCharsets.UTF_8));
         assert fromBytes.rev == 7L;
 
+        // Keyring fallback: pre-rotation overrides decrypt cleanly with [newKey, oldKey]
+        Crypto.KeySet newKs = Crypto.parseKey(Crypto.generateKey());
+        List<Crypto.KeySet> ring = new ArrayList<Crypto.KeySet>();
+        ring.add(newKs);
+        ring.add(ks);
+        PhoneOverridesCodec.OverridesDoc fromRing =
+                PhoneOverridesCodec.parseEncryptedBytesWithKeyring(ring, env.getBytes(StandardCharsets.UTF_8));
+        assert fromRing.rev == 7L && fromRing.toActiveOverrideMap().size() == 2;
+
+        // Active-key-only verification must reject overrides sealed under a retired/leaked key
+        boolean oldKeyBlocked = false;
+        try {
+            PhoneOverridesCodec.parseEncryptedBytes(newKs, env.getBytes(StandardCharsets.UTF_8));
+        } catch (javax.crypto.AEADBadTagException expected) {
+            oldKeyBlocked = true;
+        }
+        assert oldKeyBlocked : "retired/leaked key overrides must be rejected when active key rotated";
+
+        // Re-sealing the same overrides document under newKs must succeed cleanly
+        String resealed = Crypto.encryptLine(newKs, PhoneOverridesCodec.OVERRIDES_EVENT_ID, doc.tsMs, json);
+        PhoneOverridesCodec.OverridesDoc fromNewKey =
+                PhoneOverridesCodec.parseEncryptedBytes(newKs, resealed.getBytes(StandardCharsets.UTF_8));
+        assert fromNewKey.rev == 7L && fromNewKey.toActiveOverrideMap().size() == 2;
+
+        // Unknown keyring must fail closed with AEADBadTagException
+        Crypto.KeySet wrongKs = Crypto.parseKey(Crypto.generateKey());
+        List<Crypto.KeySet> badRing = Collections.singletonList(wrongKs);
+        boolean badRejected = false;
+        try {
+            PhoneOverridesCodec.parseEncryptedBytesWithKeyring(badRing, env.getBytes(StandardCharsets.UTF_8));
+        } catch (javax.crypto.AEADBadTagException expected) {
+            badRejected = true;
+        }
+        assert badRejected : "wrong keyring must throw AEADBadTagException";
+
         // Wrong envelope id rejected (replay protection)
         String wrongIdEnv = Crypto.encryptLine(ks, "not_phone_overrides", doc.tsMs, json);
         assertParseEnvelopeFails(ks, wrongIdEnv, "wrong envelope id");

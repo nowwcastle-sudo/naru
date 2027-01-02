@@ -184,8 +184,7 @@ final class CloudKitHelper {
             return;
         }
         try {
-            Crypto.KeySet keys = Config.getKeySet(c);
-            PhoneOverridesCodec.OverridesDoc doc = PhoneOverridesCodec.parseEncryptedBytes(keys, raw);
+            PhoneOverridesCodec.OverridesDoc doc = PhoneOverridesCodec.parseEncryptedBytes(Config.getKeySet(c), raw);
             if (doc.rev >= Config.overridesRev(c)) {
                 OutboxStore.get(c).replaceRemoteOverrides(doc.toActiveOverrideMap(), System.currentTimeMillis());
                 Config.setOverridesRev(c, doc.rev);

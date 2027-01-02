@@ -565,7 +565,7 @@ class NaruReadCliTests(unittest.TestCase):
                 "ts_ms": 1798600000000, "iso_time": "2026-12-30T12:06:40+09:00",
                 "kind": "noti", "pkg": "com.example.work", "app": "Work",
                 "channel_id": "ch", "category": "msg", "sender": "Boss",
-                "title": "Standup", "body": "At 10am", "tag": "work",
+                "title": "Standup", "body": "At 10am", "tag": "projects",
             }
             inner_default = dict(inner_custom, ts_ms=1798600001000, tag="payment")
             inner_uncl = dict(inner_custom, ts_ms=1798600002000, tag="unclassified")
@@ -575,11 +575,11 @@ class NaruReadCliTests(unittest.TestCase):
                 naru_read.encrypt_line(inner_uncl, "c3", k_enc),
             ]) + "\n", encoding="utf-8")
 
-            # Static --schema without --root keeps 11 builtin tags
+            # Static --schema without --root keeps 15 builtin tags
             r_sch0 = _run_cli(["--schema"])
             self.assertEqual(r_sch0.returncode, 0, r_sch0.stderr)
             sch0 = json.loads(r_sch0.stdout.strip())
-            self.assertEqual(len(sch0["builtin_tags"]), 11)
+            self.assertEqual(len(sch0["builtin_tags"]), 15)
             self.assertEqual(sch0["custom_tags"], [])
             self.assertEqual(sch0["tags"], sch0["builtin_tags"])
             self.assertIn("device_override", sch0["tag_sources"])
@@ -613,7 +613,7 @@ class NaruReadCliTests(unittest.TestCase):
             r_doc_j = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=key_str)
             self.assertEqual(r_doc_j.returncode, 0, r_doc_j.stderr)
             doc_d = json.loads(r_doc_j.stdout.strip())["data"]
-            self.assertEqual(len(doc_d["builtin_tags"]), 11)
+            self.assertEqual(len(doc_d["builtin_tags"]), 15)
             self.assertEqual(doc_d["custom_tags"], ["family", "finance"])
             r_doc_h = _run_cli(["doctor", "--root", str(root), "--no-cache"], key=key_str)
             self.assertEqual(r_doc_h.returncode, 0, r_doc_h.stderr)
@@ -621,7 +621,7 @@ class NaruReadCliTests(unittest.TestCase):
             self.assertIn("family, finance", r_doc_h.stdout)
 
             # resolve_event_tag & query --no-rules distinguish device_override vs tag_device
-            self.assertEqual(naru_read.resolve_event_tag(inner_custom, []), ("work", "work", "device_override"))
+            self.assertEqual(naru_read.resolve_event_tag(inner_custom, []), ("projects", "projects", "device_override"))
             self.assertEqual(naru_read.resolve_event_tag(inner_default, []), ("payment", "payment", "tag_device"))
             self.assertEqual(naru_read.resolve_event_tag(inner_uncl, []), ("unclassified", "unclassified", "tag_device"))
             r_q = _run_cli(["query", "--root", str(root), "--no-rules", "--agent", "--no-cache"], key=key_str)

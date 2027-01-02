@@ -306,6 +306,209 @@ public final class WebDavClient {
         return sendDavMethod(srcUrl, "MOVE", authHeader, null, dstUrl, "T");
     }
 
+    public void deleteUrl(String url, String authHeader) throws IOException {
+        int code = sendSimpleMethod(url, "DELETE", authHeader);
+        if (code == 404 || (code >= 200 && code < 300)) {
+            return;
+        }
+        throw new DriveException(code, "WebDAV DELETE failed (HTTP " + code + ")", 0L);
+    }
+
+    public boolean downloadToFile(String url, File dst, String authHeader) throws IOException {
+        HttpURLConnection conn = openConn(url, "GET", authHeader, UPLOAD_TIMEOUT_MS);
+        try {
+            int code = conn.getResponseCode();
+            if (code == 404) {
+                drainQuietly(conn.getErrorStream());
+                return false;
+            }
+            if (code >= 200 && code < 300) {
+                try (InputStream in = conn.getInputStream();
+                     java.io.FileOutputStream fos = new java.io.FileOutputStream(dst, false)) {
+                    byte[] buf = new byte[STREAM_BUF_BYTES];
+                    int r;
+                    while ((r = in.read(buf)) >= 0) {
+                        if (r > 0) {
+                            fos.write(buf, 0, r);
+                        }
+                    }
+                    fos.getFD().sync();
+                }
+                return true;
+            }
+            long retryAfter = EventRules.retryAfterMs(conn.getHeaderField("Retry-After"));
+            drainQuietly(conn.getErrorStream());
+            throw new DriveException(code, "WebDAV download failed (HTTP " + code + ")", retryAfter);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    public java.util.List<String> listChildNames(String rawDirUrl, String authHeader) throws IOException {
+        String dirUrl = rawDirUrl.endsWith("/") ? rawDirUrl : rawDirUrl + "/";
+        URI uri = URI.create(dirUrl);
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.US);
+        boolean tls = "https".equals(scheme);
+        if (!tls && !(allowInsecureHttp && "http".equals(scheme))) {
+            throw new IllegalArgumentException("HTTPS required for WebDAV");
+        }
+        String host = uri.getHost();
+        int port = uri.getPort() > 0 ? uri.getPort() : (tls ? 443 : 80);
+        String path = (uri.getRawPath() == null || uri.getRawPath().isEmpty()) ? "/" : uri.getRawPath();
+        String hostHeader = (uri.getPort() > 0 && port != (tls ? 443 : 80)) ? host + ":" + port : host;
+
+        Socket rawSocket = new Socket();
+        rawSocket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+        rawSocket.setSoTimeout(READ_TIMEOUT_MS);
+        Socket sock = rawSocket;
+        try {
+            if (tls) {
+                SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                SSLSocket ssl = (SSLSocket) sf.createSocket(rawSocket, host, port, true);
+                SSLParameters params = ssl.getSSLParameters();
+                params.setEndpointIdentificationAlgorithm("HTTPS");
+                ssl.setSSLParameters(params);
+                ssl.setSoTimeout(READ_TIMEOUT_MS);
+                ssl.startHandshake();
+                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.getSession())) {
+                    ssl.close();
+                    throw new SSLException("TLS hostname verification failed for " + host);
+                }
+                sock = ssl;
+            }
+            StringBuilder req = new StringBuilder(256);
+            req.append("PROPFIND ").append(path).append(" HTTP/1.1\r\n");
+            req.append("Host: ").append(hostHeader).append("\r\n");
+            req.append("User-Agent: Naru/2.3\r\n");
+            req.append("Depth: 1\r\n");
+            if (authHeader != null && !authHeader.isEmpty()) {
+                req.append("Authorization: ").append(authHeader).append("\r\n");
+            }
+            req.append("Content-Length: 0\r\nConnection: close\r\n\r\n");
+            OutputStream out = sock.getOutputStream();
+            out.write(req.toString().getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            InputStream in = sock.getInputStream();
+            String statusLine = readAsciiLine(in, 4096);
+            if (statusLine == null || !statusLine.startsWith("HTTP/")) {
+                throw new IOException("Invalid HTTP response for WebDAV PROPFIND");
+            }
+            String[] tokens = statusLine.split(" ");
+            int status = tokens.length >= 2 ? Integer.parseInt(tokens[1].trim()) : 500;
+            int contentLen = -1;
+            boolean chunked = false;
+            String hdr;
+            while ((hdr = readAsciiLine(in, 4096)) != null && !hdr.isEmpty()) {
+                String low = hdr.toLowerCase(Locale.US);
+                if (low.startsWith("content-length:")) {
+                    try { contentLen = Integer.parseInt(hdr.substring(15).trim()); } catch (NumberFormatException ignored) {}
+                } else if (low.startsWith("transfer-encoding:") && low.contains("chunked")) {
+                    chunked = true;
+                }
+            }
+            if (status == 404) {
+                return java.util.Collections.emptyList();
+            }
+            if (status < 200 || status >= 300) {
+                throw new DriveException(status, "WebDAV PROPFIND failed (HTTP " + status + ")", 0L);
+            }
+            byte[] bodyBytes = chunked ? readChunkedBody(in, 2 * 1024 * 1024)
+                    : (contentLen >= 0 ? readExactBody(in, Math.min(contentLen, 2 * 1024 * 1024))
+                    : readAllBytesCapped(in, 2 * 1024 * 1024));
+            String xml = new String(bodyBytes, StandardCharsets.UTF_8);
+            return parsePropfindChildNames(xml, path);
+        } finally {
+            try { sock.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    static java.util.List<String> parsePropfindChildNames(String xml, String dirRawPath) {
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<String>();
+        String normDir = normalizeDecodedPath(dirRawPath);
+        int idx = 0;
+        String lowXml = xml.toLowerCase(Locale.US);
+        while (idx < lowXml.length()) {
+            int open = lowXml.indexOf("href>", idx);
+            if (open < 0) {
+                break;
+            }
+            int tagStart = lowXml.lastIndexOf('<', open);
+            if (tagStart < 0 || lowXml.charAt(tagStart + 1) == '/') {
+                idx = open + 5;
+                continue;
+            }
+            int start = open + 5;
+            int close = lowXml.indexOf("</", start);
+            if (close < 0) {
+                break;
+            }
+            String rawHref = xml.substring(start, close).trim();
+            idx = close + 2;
+            String hrefPath = rawHref;
+            if (hrefPath.startsWith("http://") || hrefPath.startsWith("https://")) {
+                try {
+                    hrefPath = URI.create(hrefPath).getRawPath();
+                } catch (IllegalArgumentException ignored) {
+                    continue;
+                }
+            }
+            String normHref = normalizeDecodedPath(hrefPath);
+            if (normHref.equals(normDir) || !normHref.startsWith(normDir + "/")) {
+                continue;
+            }
+            String rest = normHref.substring(normDir.length() + 1);
+            int slash = rest.indexOf('/');
+            if (slash >= 0) {
+                rest = rest.substring(0, slash);
+            }
+            if (!rest.isEmpty() && !".".equals(rest) && !"..".equals(rest)) {
+                names.add(rest);
+            }
+        }
+        return new java.util.ArrayList<String>(names);
+    }
+
+    private static String normalizeDecodedPath(String rawPath) {
+        String p = rawPath == null ? "" : rawPath.trim();
+        try {
+            p = java.net.URLDecoder.decode(p.replace("+", "%2B"), "UTF-8");
+        } catch (Exception ignored) {}
+        while (p.endsWith("/") && p.length() > 1) {
+            p = p.substring(0, p.length() - 1);
+        }
+        return p;
+    }
+
+    private static byte[] readExactBody(InputStream in, int len) throws IOException {
+        byte[] buf = new byte[len];
+        int got = 0;
+        while (got < len) {
+            int r = in.read(buf, got, len - got);
+            if (r < 0) break;
+            got += r;
+        }
+        return got == len ? buf : java.util.Arrays.copyOf(buf, got);
+    }
+
+    private static byte[] readChunkedBody(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        while (true) {
+            String sizeLine = readAsciiLine(in, 256);
+            if (sizeLine == null) break;
+            int semi = sizeLine.indexOf(';');
+            String hex = (semi >= 0 ? sizeLine.substring(0, semi) : sizeLine).trim();
+            if (hex.isEmpty()) continue;
+            int sz;
+            try { sz = Integer.parseInt(hex, 16); } catch (NumberFormatException e) { break; }
+            if (sz <= 0) break;
+            if (bos.size() + sz > maxBytes) throw new IOException("WebDAV PROPFIND response exceeded limit");
+            bos.write(readExactBody(in, sz));
+            readAsciiLine(in, 64);
+        }
+        return bos.toByteArray();
+    }
+
     private void deleteQuietly(String url, String authHeader) {
         try {
             sendSimpleMethod(url, "DELETE", authHeader);

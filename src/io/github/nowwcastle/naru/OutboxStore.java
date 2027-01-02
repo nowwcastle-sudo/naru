@@ -524,13 +524,9 @@ public final class OutboxStore extends SQLiteOpenHelper {
 
     public boolean enqueueEvent(String id, String dayKey, long tsMs, String kind,
             String pkg, String tag, String payloadJson, String driveLine) {
-        if (id == null || id.isEmpty() || recentIds.containsKey(id)) {
-            return false;
-        }
+        if (id == null || id.isEmpty() || recentIds.containsKey(id)) return false;
         synchronized (writeLock) {
-            if (recentIds.containsKey(id)) {
-                return false;
-            }
+            if (recentIds.containsKey(id)) return false;
             SQLiteDatabase db = getWritableDatabase();
             db.beginTransaction();
             try {
@@ -538,31 +534,20 @@ public final class OutboxStore extends SQLiteOpenHelper {
                 try (Cursor dc = db.rawQuery("SELECT 1 FROM dedup_ids WHERE id = ? LIMIT 1", new String[]{id})) {
                     alreadySeen = dc.moveToFirst();
                 }
-                if (alreadySeen) {
-                    recentIds.put(id, Boolean.TRUE);
-                    db.setTransactionSuccessful();
-                    return false;
-                }
+                if (alreadySeen) { recentIds.put(id, Boolean.TRUE); db.setTransactionSuccessful(); return false; }
                 ContentValues cv = new ContentValues();
-                cv.put("id", id);
-                cv.put("day_key", dayKey);
-                cv.put("ts_ms", tsMs);
-                cv.put("kind", kind);
-                cv.put("pkg", pkg == null ? "" : pkg);
+                cv.put("id", id); cv.put("day_key", dayKey); cv.put("ts_ms", tsMs);
+                cv.put("kind", kind); cv.put("pkg", pkg == null ? "" : pkg);
                 cv.put("tag", tag == null ? "unclassified" : tag);
                 cv.put("payload_json", payloadJson == null ? "" : payloadJson);
                 cv.put("drive_line", driveLine);
                 long rowId = db.insertWithOnConflict("events", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
                 ContentValues dv = new ContentValues();
-                dv.put("id", id);
-                dv.put("seen_ms", tsMs);
+                dv.put("id", id); dv.put("seen_ms", tsMs);
                 db.insertWithOnConflict("dedup_ids", null, dv, SQLiteDatabase.CONFLICT_IGNORE);
-                db.setTransactionSuccessful();
-                recentIds.put(id, Boolean.TRUE);
+                db.setTransactionSuccessful(); recentIds.put(id, Boolean.TRUE);
                 return rowId != -1L;
-            } finally {
-                db.endTransaction();
-            }
+            } finally { db.endTransaction(); }
         }
     }
 
@@ -594,15 +579,11 @@ public final class OutboxStore extends SQLiteOpenHelper {
     }
 
     public void advanceSinkCursor(String sinkId, long lastSeq) {
-        if (sinkId == null || sinkId.isEmpty()) {
-            return;
-        }
+        if (sinkId == null || sinkId.isEmpty()) return;
         synchronized (writeLock) {
             long next = Math.max(getSinkCursor(sinkId), lastSeq);
             ContentValues cv = new ContentValues();
-            cv.put("sink_id", sinkId);
-            cv.put("last_seq", next);
-            cv.put("updated_ms", System.currentTimeMillis());
+            cv.put("sink_id", sinkId); cv.put("last_seq", next); cv.put("updated_ms", System.currentTimeMillis());
             getWritableDatabase().insertWithOnConflict("sink_cursors", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
         }
     }
@@ -611,32 +592,18 @@ public final class OutboxStore extends SQLiteOpenHelper {
         synchronized (writeLock) {
             SQLiteDatabase db = getWritableDatabase();
             long maxSeq = 0L;
-            try (Cursor c = db.rawQuery("SELECT COALESCE(MAX(seq), 0) FROM events", null)) {
-                if (c.moveToFirst()) {
-                    maxSeq = c.getLong(0);
-                }
-            }
+            try (Cursor c = db.rawQuery("SELECT COALESCE(MAX(seq), 0) FROM events", null)) { if (c.moveToFirst()) maxSeq = c.getLong(0); }
             ContentValues cv = new ContentValues();
-            cv.put("sink_id", SINK_WEBHOOK);
-            cv.put("last_seq", maxSeq);
-            cv.put("updated_ms", System.currentTimeMillis());
+            cv.put("sink_id", SINK_WEBHOOK); cv.put("last_seq", maxSeq); cv.put("updated_ms", System.currentTimeMillis());
             db.insertWithOnConflict("sink_cursors", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
         }
     }
 
     public DayFileRow dayFile(String dayKey) {
-        if (dayKey == null) {
-            return null;
-        }
+        if (dayKey == null) return null;
         synchronized (writeLock) {
-            try (Cursor c = getReadableDatabase().rawQuery(
-                    "SELECT day_key, file_id, created, synced_seq FROM day_files WHERE day_key = ?",
-                    new String[]{dayKey})) {
-                if (c.moveToFirst()) {
-                    return new DayFileRow(c.getString(0), c.getString(1), c.getInt(2),
-                            readDayCacheFile(dayKey), c.getLong(3));
-                }
-                return null;
+            try (Cursor c = getReadableDatabase().rawQuery("SELECT day_key, file_id, created, synced_seq FROM day_files WHERE day_key = ?", new String[]{dayKey})) {
+                return c.moveToFirst() ? new DayFileRow(c.getString(0), c.getString(1), c.getInt(2), readDayCacheFile(dayKey), c.getLong(3)) : null;
             }
         }
     }
@@ -722,12 +689,55 @@ public final class OutboxStore extends SQLiteOpenHelper {
     public void resetFailedAudioUploads() {
         synchronized (writeLock) {
             ContentValues cv = new ContentValues();
-            cv.put("state", AUDIO_STATE_PENDING);
-            cv.put("attempts", 0);
-            cv.put("next_try_ms", 0L);
-            getWritableDatabase().update("audio_uploads", cv, "state = ?",
-                    new String[]{String.valueOf(AUDIO_STATE_FAILED)});
+            cv.put("state", AUDIO_STATE_PENDING); cv.put("attempts", 0); cv.put("next_try_ms", 0L);
+            getWritableDatabase().update("audio_uploads", cv, "state = ?", new String[]{String.valueOf(AUDIO_STATE_FAILED)});
         }
+    }
+
+    public int rekeyLocalEncryptedState(List<Crypto.KeySet> readKeys, Crypto.KeySet newKey)
+            throws java.security.GeneralSecurityException {
+        int rekeyed = 0;
+        List<String> orphanStaging = new ArrayList<String>();
+        synchronized (writeLock) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                try (Cursor c = db.rawQuery("SELECT seq, payload_json, drive_line FROM events", null)) {
+                    while (c.moveToNext()) {
+                        long seq = c.getLong(0);
+                        String pJson = c.getString(1);
+                        String dLine = c.getString(2);
+                        String newP = pJson, newD = dLine;
+                        boolean changed = false;
+                        if (ArchiveRekeyCore.isEncryptedLine(dLine)) {
+                            newD = ArchiveRekeyCore.rekeyJsonlString(dLine, readKeys, newKey).content.trim();
+                            changed = true;
+                        }
+                        if (ArchiveRekeyCore.isEncryptedLine(pJson)) {
+                            newP = ArchiveRekeyCore.rekeyJsonlString(pJson, readKeys, newKey).content.trim();
+                            changed = true;
+                        }
+                        if (changed) {
+                            ContentValues cv = new ContentValues();
+                            cv.put("payload_json", newP); cv.put("drive_line", newD);
+                            db.update("events", cv, "seq = ?", new String[]{String.valueOf(seq)});
+                            rekeyed++;
+                        }
+                    }
+                }
+                try (Cursor ac = db.rawQuery("SELECT staging_path FROM audio_uploads WHERE staging_path IS NOT NULL", null)) {
+                    while (ac.moveToNext()) { String p = ac.getString(0); if (p != null && !p.isEmpty()) orphanStaging.add(p); }
+                }
+                db.delete("day_files", null, null);
+                ContentValues av = new ContentValues();
+                av.putNull("staging_path"); av.putNull("session_uri"); av.put("enc_size", 0L);
+                db.update("audio_uploads", av, "state = ?", new String[]{String.valueOf(AUDIO_STATE_PENDING)});
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+            deleteDayCacheFiles(null);
+        }
+        for (String p : orphanStaging) { try { File f = new File(p); if (f.exists()) f.delete(); } catch (Exception ignored) {} }
+        return rekeyed;
     }
 
     private static boolean isValidDayKey(String dayKey) {
@@ -996,12 +1006,15 @@ public final class OutboxStore extends SQLiteOpenHelper {
         }
     }
 
-    private boolean isStructurallyUnclassified(String groupKey, String pkg, String channelId, String sender) {
+    private boolean isStructurallyUnclassified(
+            String groupKey, String pkg, String app, String channelId,
+            String sender, String sampleTitle, String sampleBody) {
         String[] parts = splitGroupKey(groupKey);
         String effPkg = (pkg == null || pkg.isEmpty()) ? parts[0] : pkg;
         String effChan = (channelId == null || channelId.isEmpty()) ? parts[1] : channelId;
         String effSender = parts[2].isEmpty() ? EventRules.safe(sender) : parts[2];
-        return "unclassified".equals(EventRules.resolveTag(effPkg, effChan, effSender, "", "", "", tagOverrides));
+        return "unclassified".equals(ClassifierAudit.resolveStoredGroupTag(
+                appContext, effPkg, app, effChan, effSender, sampleTitle, sampleBody, tagOverrides));
     }
 
     public List<UnclassifiedGroupRow> listUnclassifiedGroups() {
@@ -1028,7 +1041,8 @@ public final class OutboxStore extends SQLiteOpenHelper {
                     UnclassifiedGroupRow row = new UnclassifiedGroupRow(
                             c.getString(0), c.getString(1), c.getString(2), c.getString(3),
                             c.getString(4), c.getString(5), c.getString(6), c.getInt(7), c.getLong(8));
-                    if (!isStructurallyUnclassified(row.groupKey, row.pkg, row.channelId, row.sender)) {
+                    if (!isStructurallyUnclassified(row.groupKey, row.pkg, row.app, row.channelId,
+                            row.sender, row.sampleTitle, row.sampleBody)) {
                         staleKeys.add(row.groupKey);
                     } else {
                         list.add(row);
@@ -1195,11 +1209,12 @@ public final class OutboxStore extends SQLiteOpenHelper {
         synchronized (writeLock) {
             int count = 0;
             try (Cursor c = getReadableDatabase().rawQuery(
-                    "SELECT group_key, pkg, channel_id, sender FROM unclassified_groups "
+                    "SELECT group_key, pkg, app, channel_id, sender, sample_title, sample_body FROM unclassified_groups "
                             + "WHERE last_seen_ms >= ? ORDER BY last_seen_ms DESC LIMIT ?",
                     new String[]{String.valueOf(cutoff), String.valueOf(EventRules.UNCLASSIFIED_MAX_GROUPS)})) {
                 while (c.moveToNext()) {
-                    if (isStructurallyUnclassified(c.getString(0), c.getString(1), c.getString(2), c.getString(3))) {
+                    if (isStructurallyUnclassified(c.getString(0), c.getString(1), c.getString(2),
+                            c.getString(3), c.getString(4), c.getString(5), c.getString(6))) {
                         count++;
                     }
                 }

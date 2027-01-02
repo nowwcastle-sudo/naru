@@ -44,6 +44,8 @@ public final class Config {
     private static final String K_ENCRYPT_AUDIO = "encrypt_audio";
     private static final String K_MASK_SENSITIVE = "mask_sensitive";
     private static final String K_NARU_KEY = "naru_key";
+    private static final String K_NARU_KEYRING = "naru_keyring";
+    public static final int MAX_KEYRING_HISTORY = 16;
 
     private static final String K_CUSTOM_CLIENT_ID = "custom_client_id";
     private static final String K_CUSTOM_CLIENT_SECRET = "custom_client_secret";
@@ -323,10 +325,102 @@ public final class Config {
         }
     }
 
+    public static List<String> getNaruKeyring(Context c) {
+        String raw = prefs(c).getString(K_NARU_KEYRING, "");
+        if (raw == null || raw.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        String active = getNaruKey(c);
+        List<String> out = new ArrayList<String>();
+        for (String part : raw.split(",")) {
+            String t = part.trim();
+            if (!t.isEmpty() && Crypto.isValidKey(t) && !t.equals(active) && !out.contains(t)) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    public static String getNaruKeyringCsv(Context c) {
+        List<String> ring = getNaruKeyring(c);
+        if (ring.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < ring.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(ring.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static void saveKeyWithArchiveLocked(SharedPreferences p, String newKey) {
+        String prev = p.getString(K_NARU_KEY, "");
+        prev = prev == null ? "" : prev.trim();
+        SharedPreferences.Editor ed = p.edit().putString(K_NARU_KEY, newKey);
+        if (!prev.isEmpty() && Crypto.isValidKey(prev) && !prev.equals(newKey)) {
+            List<String> ring = new ArrayList<String>();
+            ring.add(prev);
+            String rawRing = p.getString(K_NARU_KEYRING, "");
+            if (rawRing != null && !rawRing.trim().isEmpty()) {
+                for (String part : rawRing.split(",")) {
+                    String t = part.trim();
+                    if (!t.isEmpty() && Crypto.isValidKey(t) && !t.equals(newKey) && !ring.contains(t)) {
+                        ring.add(t);
+                    }
+                    if (ring.size() >= MAX_KEYRING_HISTORY) {
+                        break;
+                    }
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < ring.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append(ring.get(i));
+            }
+            ed.putString(K_NARU_KEYRING, sb.toString());
+        } else {
+            String rawRing = p.getString(K_NARU_KEYRING, "");
+            if (rawRing != null && rawRing.contains(newKey)) {
+                List<String> ring = new ArrayList<String>();
+                for (String part : rawRing.split(",")) {
+                    String t = part.trim();
+                    if (!t.isEmpty() && Crypto.isValidKey(t) && !t.equals(newKey) && !ring.contains(t)) {
+                        ring.add(t);
+                    }
+                }
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < ring.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(ring.get(i));
+                }
+                ed.putString(K_NARU_KEYRING, sb.toString());
+            }
+        }
+        if (!prev.equals(newKey)) {
+            ed.putString(K_OVERRIDES_MODIFIED_TIME, "")
+                    .putLong(K_LAST_OVERRIDES_CHECK_MS, 0L)
+                    .putLong(K_OD_LAST_OVR_MS, 0L)
+                    .putLong(K_WD_LAST_OVR_MS, 0L)
+                    .putInt(K_DRIVE_KIT_VER, 0)
+                    .putInt(K_OD_KIT_VER, 0)
+                    .putInt(K_WD_KIT_VER, 0);
+        }
+        ed.commit();
+    }
+
+    public static int purgeNaruKeyring(Context c) {
+        synchronized (KEY_LOCK) {
+            int count = getNaruKeyring(c).size();
+            prefs(c).edit().remove(K_NARU_KEYRING).commit();
+            return count;
+        }
+    }
+
     public static String regenerateNaruKey(Context c) {
         synchronized (KEY_LOCK) {
             String generated = Crypto.generateKey();
-            prefs(c).edit().putString(K_NARU_KEY, generated).commit();
+            saveKeyWithArchiveLocked(prefs(c), generated);
             return generated;
         }
     }
@@ -334,12 +428,24 @@ public final class Config {
     public static void setNaruKey(Context c, String rawKey) {
         Crypto.KeySet parsed = Crypto.parseKey(rawKey);
         synchronized (KEY_LOCK) {
-            prefs(c).edit().putString(K_NARU_KEY, parsed.encoded()).commit();
+            saveKeyWithArchiveLocked(prefs(c), parsed.encoded());
         }
     }
 
     public static Crypto.KeySet getKeySet(Context c) {
         return Crypto.parseKey(ensureNaruKey(c));
+    }
+
+    public static List<Crypto.KeySet> getAllKeySets(Context c) {
+        List<Crypto.KeySet> out = new ArrayList<Crypto.KeySet>();
+        out.add(getKeySet(c));
+        for (String oldKey : getNaruKeyring(c)) {
+            try {
+                out.add(Crypto.parseKey(oldKey));
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
     }
 
     public static String customClientId(Context c) {
@@ -1169,6 +1275,7 @@ public final class Config {
         m.put("kit_version", Integer.valueOf(GoogleDriveSink.KIT_VERSION));
         m.put("db_version", Integer.valueOf(OutboxStore.DB_VERSION));
         m.put("kfp", kfp);
+        m.put("keyring_count", Integer.valueOf(getNaruKeyring(c).size()));
         m.put("drivePending", Integer.valueOf(store.pendingEventsCount(OutboxStore.SINK_GDRIVE)));
         m.put("audioPending", Integer.valueOf(store.pendingAudioCount()));
         m.put("audioFailed", Integer.valueOf(store.failedAudioCount()));
@@ -1189,6 +1296,7 @@ public final class Config {
         m.put("overridesStatus", overridesStatus(c));
         m.put("overridesRev", Long.valueOf(overridesRev(c)));
         m.put("lastOverridesCheckMs", Long.valueOf(lastOverridesCheckMs(c)));
+        m.put("classifierAudit", ClassifierAudit.buildSummaryMap(c, store));
         return MiniJson.stringify(m);
     }
 

@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import javax.crypto.AEADBadTagException;
 
 /**
  * Pure-Java parser, validator, and key-fingerprint helper for phone_overrides.json.naru.
@@ -80,6 +81,29 @@ public final class PhoneOverridesCodec {
             throw new IllegalArgumentException("Encrypted overrides exceeds max size: " + rawBytes.length);
         }
         return parseEnvelope(key, new String(rawBytes, StandardCharsets.UTF_8));
+    }
+
+    public static OverridesDoc parseEncryptedBytesWithKeyring(List<Crypto.KeySet> keys, byte[] rawBytes)
+            throws GeneralSecurityException {
+        if (keys == null || keys.isEmpty()) {
+            throw new IllegalArgumentException("Key list is empty");
+        }
+        AEADBadTagException lastAuthErr = null;
+        for (int i = 0; i < keys.size(); i++) {
+            Crypto.KeySet k = keys.get(i);
+            if (k == null) {
+                continue;
+            }
+            try {
+                return parseEncryptedBytes(k, rawBytes);
+            } catch (AEADBadTagException e) {
+                lastAuthErr = e;
+            }
+        }
+        if (lastAuthErr != null) {
+            throw lastAuthErr;
+        }
+        throw new IllegalArgumentException("No valid keys in keyring");
     }
 
     public static OverridesDoc parseEnvelope(Crypto.KeySet key, String encryptedLine)

@@ -54,11 +54,15 @@ public final class EventRulesTest {
         assert EventRules.DEFAULT_TAGS.contains("call");
         assert EventRules.DEFAULT_TAGS.contains("email");
         assert EventRules.DEFAULT_TAGS.contains("schedule");
+        assert EventRules.DEFAULT_TAGS.contains("work");
         assert EventRules.DEFAULT_TAGS.contains("social");
+        assert EventRules.DEFAULT_TAGS.contains("media");
+        assert EventRules.DEFAULT_TAGS.contains("news");
+        assert EventRules.DEFAULT_TAGS.contains("health");
         assert EventRules.DEFAULT_TAGS.contains("promo");
         assert EventRules.DEFAULT_TAGS.contains("system");
         assert EventRules.DEFAULT_TAGS.contains("ignore");
-        assert EventRules.DEFAULT_TAGS.size() == 11 : "expected 11 default tags";
+        assert EventRules.DEFAULT_TAGS.size() == 15 : "expected 15 default tags";
         assert EventRules.isUrgentEvent("noti", "otp");
         assert EventRules.isUrgentEvent("sms", "unclassified");
         assert !EventRules.isUrgentEvent("sms", "promo");
@@ -515,14 +519,24 @@ public final class EventRulesTest {
             Map<String, Object> row = MiniJson.parseObject(trimmed);
             String id = MiniJson.str(row, "id", "?");
             String pkg = MiniJson.str(row, "pkg", "");
+            String app = MiniJson.str(row, "app", "");
             String ch = MiniJson.str(row, "channel_id", "");
+            String chName = MiniJson.str(row, "channel_name", "");
             String cat = MiniJson.str(row, "category", "");
             String sender = MiniJson.str(row, "sender", "");
+            String sub = MiniJson.str(row, "sub_text", "");
             String title = MiniJson.str(row, "title", "");
             String body = MiniJson.str(row, "body", "");
+            String actHints = MiniJson.str(row, "action_hints", "");
+            int appCat = (int) MiniJson.lng(row, "app_category", ClassifierEngine.APP_CAT_UNDEFINED);
+            boolean isGame = Boolean.TRUE.equals(row.get("is_game"));
+            boolean isSys = Boolean.TRUE.equals(row.get("is_system_app"));
+            boolean isConv = Boolean.TRUE.equals(row.get("is_conversation"));
             String expectedTag = MiniJson.str(row, "expected_tag", "");
 
-            String gotTag = EventRules.resolveTag(pkg, ch, sender, cat, title, body, null);
+            String gotTag = EventRules.resolveTagOs(
+                    pkg, app, ch, chName, sender, cat, sub, title, body,
+                    actHints, appCat, isGame, isSys, false, isConv, false, null);
             if ("unclassified".equals(gotTag)) {
                 unclassified++;
             }
@@ -554,6 +568,6 @@ public final class EventRulesTest {
         double otpRecall = ((double) otpHit) / otpExpected;
         double unclassifiedRate = ((double) unclassified) / total;
         assert otpRecall == 1.0 : "otp_recall=" + otpRecall;
-        assert unclassifiedRate <= 0.12 : "unclassified_rate=" + unclassifiedRate;
+        assert unclassifiedRate <= 0.04 : "unclassified_rate=" + unclassifiedRate;
     }
 }

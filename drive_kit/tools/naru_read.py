@@ -46,11 +46,11 @@ KEY_FINGERPRINT_LABEL = b"naru:kfp:v1"
 PHONE_OVERRIDES_ID = "phone_overrides"
 PHONE_OVERRIDES_MAX_ENTRIES = 500
 PHONE_OVERRIDES_MAX_BYTES = 65536
-KIT_VERSION = 5
+KIT_VERSION = 6
 SCHEMA_VERSION = 2
 DEFAULT_AGENT_MAX_OUTPUT_BYTES = 65536
 DEFAULT_MAX_CLUSTERS = 50
-DEFAULT_TAGS = ("otp", "payment", "delivery", "chat", "call", "email", "schedule", "social", "promo", "system", "ignore")
+DEFAULT_TAGS = ("otp", "payment", "delivery", "chat", "call", "email", "schedule", "work", "social", "media", "news", "health", "promo", "system", "ignore")
 _OFFSET_TZ_RE = re.compile(r"^([+-])(\d{2}):?(\d{2})$")
 PROTECTED_IGNORE_PACKAGES = frozenset({
     "com.samsung.android.messaging", "com.google.android.apps.messaging",
@@ -115,25 +115,17 @@ def atomic_write_text(path: Path, content: str) -> None:
 def write_bytes_in_place_or_create(path: Path, data: bytes) -> bool:
     """Write via r+b in-place when file exists (preserves Drive fileId/inode)."""
     if path.exists():
-        with path.open("r+b") as fh:
-            fh.seek(0)
-            fh.write(data)
-            fh.truncate()
-            fh.flush()
-            os.fsync(fh.fileno())
+        with path.open("r+b") as fh: fh.seek(0); fh.write(data); fh.truncate(); fh.flush(); os.fsync(fh.fileno())
         return True
-    _atomic_write_bytes(path, data)
-    return False
+    _atomic_write_bytes(path, data); return False
 
 def _require_32(data: bytes, label: str = "Master key") -> bytes:
-    if len(data) != 32:
-        raise NaruCryptoError(f"{label} must be 32 bytes")
+    if len(data) != 32: raise NaruCryptoError(f"{label} must be 32 bytes")
     return data
 
 def parse_naru_key(key_str: str) -> bytes:
     match = KEY_PATTERN.match(key_str.strip()) if isinstance(key_str, str) else None
-    if not match:
-        raise NaruCryptoError("Invalid NARU_KEY format (expected naru1_<43-char base64url>)")
+    if not match: raise NaruCryptoError("Invalid NARU_KEY format (expected naru1_<43-char base64url>)")
     return _require_32(b64url_decode_nopad(match.group(1)), "NARU_KEY")
 
 def format_naru_key(master_key: bytes) -> str:
@@ -185,8 +177,7 @@ def _is_v1_int(val: Any) -> bool:
 
 def classify_line(obj: Any) -> str:
     """Return 'plaintext' or 'encrypted', or raise NaruCryptoError on malformed envelope."""
-    if not isinstance(obj, dict):
-        raise NaruCryptoError("JSONL line must be a JSON object")
+    if not isinstance(obj, dict): raise NaruCryptoError("JSONL line must be a JSON object")
     has_ct, has_nonce = "ct" in obj, "nonce" in obj
     if "encrypted" in obj:
         if obj.get("encrypted") is False and not has_ct and not has_nonce:
@@ -200,19 +191,15 @@ def classify_line(obj: Any) -> str:
 
 def encrypt_line(inner: dict[str, Any], event_id: str, k_enc: bytes, nonce: bytes | None = None) -> str:
     ts_ms = inner.get("ts_ms") if isinstance(inner, dict) else None
-    if not isinstance(ts_ms, int) or isinstance(ts_ms, bool):
-        raise NaruCryptoError("Inner payload must contain integer ts_ms")
-    if not isinstance(event_id, str) or not event_id:
-        raise NaruCryptoError("Envelope event_id must be a non-empty string")
+    if not isinstance(ts_ms, int) or isinstance(ts_ms, bool): raise NaruCryptoError("Inner payload must contain integer ts_ms")
+    if not isinstance(event_id, str) or not event_id: raise NaruCryptoError("Envelope event_id must be a non-empty string")
     nonce = os.urandom(12) if nonce is None else nonce
-    if len(nonce) != 12:
-        raise NaruCryptoError("GCM nonce must be 12 bytes")
+    if len(nonce) != 12: raise NaruCryptoError("GCM nonce must be 12 bytes")
     ct = AESGCM(k_enc).encrypt(nonce, one_line_json(inner).encode("utf-8"), f"naru:v1:{event_id}:{ts_ms}".encode("utf-8"))
     return one_line_json({"v": 1, "id": event_id, "ts_ms": ts_ms, "nonce": b64url_encode_nopad(nonce), "ct": b64url_encode_nopad(ct)})
 
 def decrypt_line(envelope: dict[str, Any], k_enc: bytes) -> dict[str, Any]:
-    if not isinstance(envelope, dict) or not _is_v1_int(envelope.get("v")):
-        raise NaruCryptoError("Invalid encrypted envelope version")
+    if not isinstance(envelope, dict) or not _is_v1_int(envelope.get("v")): raise NaruCryptoError("Invalid encrypted envelope version")
     if "encrypted" in envelope:
         raise NaruCryptoError("Line is marked plaintext, not encrypted envelope")
     event_id, ts_ms, nonce_str, ct_str = envelope.get("id"), envelope.get("ts_ms"), envelope.get("nonce"), envelope.get("ct")
@@ -220,11 +207,9 @@ def decrypt_line(envelope: dict[str, Any], k_enc: bytes) -> dict[str, Any]:
         raise NaruCryptoError("Envelope missing valid id")
     if not isinstance(ts_ms, int) or isinstance(ts_ms, bool):
         raise NaruCryptoError("Envelope missing valid integer ts_ms")
-    if not isinstance(nonce_str, str) or not isinstance(ct_str, str):
-        raise NaruCryptoError("Envelope missing nonce/ct")
+    if not isinstance(nonce_str, str) or not isinstance(ct_str, str): raise NaruCryptoError("Envelope missing nonce/ct")
     nonce, ct = b64url_decode_nopad(nonce_str), b64url_decode_nopad(ct_str)
-    if len(nonce) != 12 or len(ct) < GCM_TAG_LEN:
-        raise NaruCryptoError("Envelope nonce must be 12 bytes and ciphertext >= GCM tag")
+    if len(nonce) != 12 or len(ct) < GCM_TAG_LEN: raise NaruCryptoError("Envelope nonce must be 12 bytes and ciphertext >= GCM tag")
     try:
         pt = AESGCM(k_enc).decrypt(nonce, ct, f"naru:v1:{event_id}:{ts_ms}".encode("utf-8"))
     except InvalidTag as exc:
@@ -239,8 +224,7 @@ def decrypt_line(envelope: dict[str, Any], k_enc: bytes) -> dict[str, Any]:
     return inner
 
 def decrypt_line_with_keyring(envelope: dict[str, Any], k_encs: list[bytes]) -> dict[str, Any]:
-    if not k_encs:
-        raise NaruCryptoError("Encrypted line requires valid NARU_KEY")
+    if not k_encs: raise NaruCryptoError("Encrypted line requires valid NARU_KEY")
     last_exc: NaruCryptoError | None = None
     for key in k_encs:
         try:
@@ -261,14 +245,12 @@ def _read_exact(stream: BinaryIO, n: int) -> bytes:
         chunks.append(part)
         remaining -= len(part)
     data = b"".join(chunks)
-    if len(data) != n:
-        raise NaruCryptoError(f"Unexpected EOF: expected {n} bytes, got {len(data)}")
+    if len(data) != n: raise NaruCryptoError(f"Unexpected EOF: expected {n} bytes, got {len(data)}")
     return data
 
 def encrypt_audio_stream(fin: BinaryIO, fout: BinaryIO, k_enc: bytes, nonce_prefix: bytes | None = None) -> int:
     nonce_prefix = os.urandom(8) if nonce_prefix is None else nonce_prefix
-    if len(nonce_prefix) != 8:
-        raise NaruCryptoError("Blob nonce_prefix must be 8 bytes")
+    if len(nonce_prefix) != 8: raise NaruCryptoError("Blob nonce_prefix must be 8 bytes")
     fout.write(BLOB_MAGIC + nonce_prefix)
     aesgcm, chunk_idx, total_plain, buf = AESGCM(k_enc), 0, 0, fin.read(BLOB_CHUNK_SIZE)
     if not buf:
@@ -286,8 +268,7 @@ def encrypt_audio_stream(fin: BinaryIO, fout: BinaryIO, k_enc: bytes, nonce_pref
 
 def decrypt_audio_stream(fin: BinaryIO, fout: BinaryIO, k_enc: bytes) -> int:
     header = _read_exact(fin, 16)
-    if header[:8] != BLOB_MAGIC:
-        raise NaruCryptoError("Invalid NARUENC1 header magic")
+    if header[:8] != BLOB_MAGIC: raise NaruCryptoError("Invalid NARUENC1 header magic")
     nonce_prefix, aesgcm, chunk_idx, total_bytes, len_bytes = header[8:16], AESGCM(k_enc), 0, 0, _read_exact(fin, 4)
     while True:
         cipher_len = struct.unpack(">I", len_bytes)[0]
@@ -307,29 +288,34 @@ def decrypt_audio_stream(fin: BinaryIO, fout: BinaryIO, k_enc: bytes) -> int:
         len_bytes, chunk_idx = peek + _read_exact(fin, 3), chunk_idx + 1
     return total_bytes
 
-def decrypt_audio_file(input_path: Path, output_path: Path, k_enc: bytes) -> int:
-    if not input_path.is_file():
-        raise NaruError(f"Input file not found: {input_path}")
+def decrypt_audio_file(input_path: Path, output_path: Path, k_enc: bytes | list[bytes]) -> int:
+    if not input_path.is_file(): raise NaruError(f"Input file not found: {input_path}")
     try:
         same = (output_path.exists() and os.path.samefile(input_path, output_path)) or (input_path.resolve() == output_path.resolve())
     except OSError:
         same = False
-    if same:
-        raise NaruValidationError("Refusing to overwrite input audio file in place")
+    if same: raise NaruValidationError("Refusing to overwrite input audio file in place")
+    keys = _normalize_k_encs(k_enc)
+    if not keys: raise NaruCryptoError("NARU_KEY is required for decrypt-audio")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with input_path.open("rb") as fin:
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{output_path.name}.", suffix=".tmp", dir=str(output_path.parent))
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "wb") as fout:
-                total = decrypt_audio_stream(fin, fout, k_enc)
-                fout.flush()
-                os.fsync(fout.fileno())
-            _replace_with_retry(tmp_path, output_path)
-            return total
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+    last_exc: NaruCryptoError | None = None
+    for idx, key in enumerate(keys):
+        with input_path.open("rb") as fin:
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{output_path.name}.", suffix=".tmp", dir=str(output_path.parent))
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as fout:
+                    total = decrypt_audio_stream(fin, fout, key)
+                    fout.flush(); os.fsync(fout.fileno())
+                _replace_with_retry(tmp_path, output_path)
+                return total
+            except NaruCryptoError as exc:
+                tmp_path.unlink(missing_ok=True)
+                if "Audio chunk authentication failed" not in str(exc) or idx == len(keys) - 1: raise
+                last_exc = exc
+            except BaseException:
+                tmp_path.unlink(missing_ok=True); raise
+    assert last_exc is not None; raise last_exc
 
 def _local_tz() -> dt.tzinfo:
     return dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
@@ -393,8 +379,7 @@ def normalized_group_key(pkg: str | None, channel_id: str | None, sender: str | 
 
 def validate_tag(tag: str) -> str:
     cleaned = (tag or "").strip()
-    if not TAG_PATTERN.match(cleaned):
-        raise NaruValidationError(f"Invalid --tag {tag!r} (must match {TAG_PATTERN.pattern})")
+    if not TAG_PATTERN.match(cleaned): raise NaruValidationError(f"Invalid --tag {tag!r} (must match {TAG_PATTERN.pattern})")
     return cleaned
 
 def compute_rule_id(pkg: str, channel_id: str, sender: str, contains: str, pattern: str) -> str:
@@ -440,10 +425,8 @@ class _AtomDesc:
         self._compiled: re.Pattern[str] | None = None
 
     def matches_char(self, ch: str) -> bool:
-        if self.kind == "wildcard":
-            return ch != "\n"
-        if self.kind == "literal":
-            return ch in self.chars
+        if self.kind == "wildcard": return ch != "\n"
+        if self.kind == "literal": return ch in self.chars
         if self.kind in ("shorthand", "class"):
             if self._compiled is None:
                 self._compiled = re.compile(self.raw, re.IGNORECASE if self.ignore_case else 0)
@@ -454,8 +437,7 @@ def _expand_icase(ch: str, icase: bool) -> set[str]:
     return {ch, ch.lower(), ch.upper()} if icase else {ch}
 
 def _expand_simple_class(raw: str, icase: bool) -> set[str] | None:
-    if len(raw) < 3 or raw[0] != "[" or raw[-1] != "]" or raw[1] == "^" or "\\" in raw:
-        return None
+    if len(raw) < 3 or raw[0] != "[" or raw[-1] != "]" or raw[1] == "^" or "\\" in raw: return None
     body, chars, i = raw[1:-1], set(), 0
     while i < len(body):
         if i + 2 < len(body) and body[i + 1] == "-":
@@ -471,14 +453,10 @@ def _expand_simple_class(raw: str, icase: bool) -> set[str] | None:
     return chars
 
 def _atoms_disjoint(a: _AtomDesc, b: _AtomDesc) -> bool:
-    if a.kind in ("wildcard", "group", "anchor") or b.kind in ("wildcard", "group", "anchor"):
-        return False
-    if a.kind == "literal" and b.kind == "literal":
-        return not (a.chars & b.chars)
-    if a.kind == "literal" and b.kind in ("shorthand", "class"):
-        return bool(a.chars) and not any(b.matches_char(c) for c in a.chars)
-    if b.kind == "literal" and a.kind in ("shorthand", "class"):
-        return bool(b.chars) and not any(a.matches_char(c) for c in b.chars)
+    if a.kind in ("wildcard", "group", "anchor") or b.kind in ("wildcard", "group", "anchor"): return False
+    if a.kind == "literal" and b.kind == "literal": return not (a.chars & b.chars)
+    if a.kind == "literal" and b.kind in ("shorthand", "class"): return bool(a.chars) and not any(b.matches_char(c) for c in a.chars)
+    if b.kind == "literal" and a.kind in ("shorthand", "class"): return bool(b.chars) and not any(a.matches_char(c) for c in b.chars)
     if {a.kind, b.kind} == {"shorthand", "class"}:
         sh, cl = (a, b) if a.kind == "shorthand" else (b, a)
         cs = _expand_simple_class(cl.raw, cl.ignore_case)
@@ -530,10 +508,8 @@ class _RegexParser:
 
     @staticmethod
     def _check_unbounded_limits(wild: int, seg: int) -> None:
-        if wild >= 2:
-            raise NaruValidationError("Unsafe regex: multiple unbounded wildcards (ReDoS guard)")
-        if seg >= 3:
-            raise NaruValidationError("Unsafe regex: too many unbounded quantifiers (ReDoS guard)")
+        if wild >= 2: raise NaruValidationError("Unsafe regex: multiple unbounded wildcards (ReDoS guard)")
+        if seg >= 3: raise NaruValidationError("Unsafe regex: too many unbounded quantifiers (ReDoS guard)")
 
     def _parse_seq(self, in_group: bool) -> tuple[bool, bool, bool, set[str] | object, int, int]:
         has_quant, all_empty, ambig, collect = False, True, False, True
@@ -541,17 +517,14 @@ class _RegexParser:
         wild, seg_grp, seg_unb, prev_rep = 0, 0, [], None
         def _accept_group(sw: int, ss: int) -> None:
             nonlocal wild, seg_grp, prev_rep
-            if prev_rep is not None:
-                raise NaruValidationError("Unsafe regex: quantified atom adjacent to unbounded group (ReDoS guard)")
+            if prev_rep is not None: raise NaruValidationError("Unsafe regex: quantified atom adjacent to unbounded group (ReDoS guard)")
             wild, seg_grp, prev_rep = wild + sw, seg_grp + ss, _AtomDesc("group")
             self._check_unbounded_limits(wild, len(seg_unb) + seg_grp)
 
         def _advance_boundary(ad: _AtomDesc) -> None:
             nonlocal prev_rep
-            if seg_unb and seg_grp == 0 and all(_atoms_disjoint(u, ad) for u in seg_unb):
-                seg_unb.clear()
-            if prev_rep is not None and _atoms_disjoint(prev_rep, ad):
-                prev_rep = None
+            if seg_unb and seg_grp == 0 and all(_atoms_disjoint(u, ad) for u in seg_unb): seg_unb.clear()
+            if prev_rep is not None and _atoms_disjoint(prev_rep, ad): prev_rep = None
 
         while self.pos < self.n:
             ch = self._peek()
@@ -561,15 +534,11 @@ class _RegexParser:
             qk, qn = self._parse_quantifier()
             if qk is not None:
                 is_rep = qk in ("unbounded", "bounded_gt1")
-                if is_rep and aq:
-                    raise NaruValidationError("Unsafe regex: nested quantifiers (ReDoS guard)")
-                if qk == "unbounded" and ae and is_grp:
-                    raise NaruValidationError("Unsafe regex: quantified empty group (ReDoS guard)")
-                if is_rep and aa:
-                    raise NaruValidationError("Unsafe regex: quantified overlapping alternation (ReDoS guard)")
+                if is_rep and aq: raise NaruValidationError("Unsafe regex: nested quantifiers (ReDoS guard)")
+                if qk == "unbounded" and ae and is_grp: raise NaruValidationError("Unsafe regex: quantified empty group (ReDoS guard)")
+                if is_rep and aa: raise NaruValidationError("Unsafe regex: quantified overlapping alternation (ReDoS guard)")
                 has_quant, ae = True, (ae or qn)
-                if is_rep and prev_rep is not None and not _atoms_disjoint(prev_rep, ad):
-                    raise NaruValidationError("Unsafe regex: adjacent overlapping quantifiers (ReDoS guard)")
+                if is_rep and prev_rep is not None and not _atoms_disjoint(prev_rep, ad): raise NaruValidationError("Unsafe regex: adjacent overlapping quantifiers (ReDoS guard)")
                 if qk == "unbounded":
                     wild += 1 if _is_broad_atom(ad) else 0
                     seg_unb.append(ad)
@@ -602,24 +571,19 @@ class _RegexParser:
             raise NaruValidationError(f"Invalid hex escape in regex (expected {width} digits)")
         self.pos += width
         cp = int(hx, 16)
-        if cp > 0x10FFFF:
-            raise NaruValidationError("Unicode escape out of range in regex")
+        if cp > 0x10FFFF: raise NaruValidationError("Unicode escape out of range in regex")
         return chr(cp)
 
     def _parse_atom(self) -> tuple[bool, bool, bool, set[str] | object, bool, _AtomDesc, int, int]:
         ch = self.p[self.pos]
         if ch == "\\":
             self.pos += 1
-            if self.pos >= self.n:
-                raise NaruValidationError("Invalid trailing backslash in regex")
+            if self.pos >= self.n: raise NaruValidationError("Invalid trailing backslash in regex")
             esc = self.p[self.pos]
             self.pos += 1
-            if esc.isdigit() or esc in ("N", "k"):
-                raise NaruValidationError(f"Unsafe regex: disallowed escape '\\{esc}'")
-            if esc in ("b", "B", "A", "Z"):
-                return False, True, False, set(), False, _AtomDesc("anchor"), 0, 0
-            if esc in ("d", "D", "w", "W", "s", "S"):
-                return False, False, False, _CHAR_CLASS_WILDCARD, False, _AtomDesc("shorthand", "\\" + esc, ignore_case=self.ignore_case), 0, 0
+            if esc.isdigit() or esc in ("N", "k"): raise NaruValidationError(f"Unsafe regex: disallowed escape '\\{esc}'")
+            if esc in ("b", "B", "A", "Z"): return False, True, False, set(), False, _AtomDesc("anchor"), 0, 0
+            if esc in ("d", "D", "w", "W", "s", "S"): return False, False, False, _CHAR_CLASS_WILDCARD, False, _AtomDesc("shorthand", "\\" + esc, ignore_case=self.ignore_case), 0, 0
             lit = _SIMPLE_ESCAPES.get(esc) or (self._read_hex_escape({"x": 2, "u": 4, "U": 8}[esc]) if esc in ("x", "u", "U") else esc)
             cs = _expand_icase(lit, self.ignore_case)
             return False, False, False, cs, False, _AtomDesc("literal", chars=cs, ignore_case=self.ignore_case), 0, 0
@@ -702,8 +666,7 @@ class _RegexParser:
         raise NaruValidationError("Unterminated '[' in regex")
 
     def _parse_quantifier(self) -> tuple[str | None, bool]:
-        if self.pos >= self.n:
-            return None, False
+        if self.pos >= self.n: return None, False
         ch, kind, nullable = self._peek(), None, False
         if ch in ("*", "+", "?"):
             self.pos += 1
@@ -732,10 +695,8 @@ class _RegexParser:
         return ("unbounded" if kind == "zero_or_more" else kind), nullable
 
 def validate_regex(pattern: str) -> re.Pattern[str]:
-    if not isinstance(pattern, str) or not pattern:
-        raise NaruValidationError("Regex pattern must be non-empty")
-    if len(pattern) > MAX_REGEX_LEN:
-        raise NaruValidationError(f"Regex pattern exceeds max length ({MAX_REGEX_LEN} chars)")
+    if not isinstance(pattern, str) or not pattern: raise NaruValidationError("Regex pattern must be non-empty")
+    if len(pattern) > MAX_REGEX_LEN: raise NaruValidationError(f"Regex pattern exceeds max length ({MAX_REGEX_LEN} chars)")
     try:
         compiled = re.compile(pattern)
     except re.error as exc:
@@ -801,8 +762,7 @@ def iter_event_files(
     root: Path, since_bound: tuple[str, Any] | None = None,
     until_bound: tuple[str, Any] | None = None, target_tz: dt.tzinfo | None = None,
 ) -> list[Path]:
-    if not root.exists():
-        return []
+    if not root.exists(): return []
     min_d, max_d = _bound_to_date(since_bound, target_tz), _bound_to_date(until_bound, target_tz)
     lo, hi = ((min_d - dt.timedelta(days=2)) if min_d else None), ((max_d + dt.timedelta(days=2)) if max_d else None)
     files: list[Path] = []
@@ -837,57 +797,38 @@ def _iter_jsonl_entries(
     jsonl_path: Path, k_enc: bytes | list[bytes] | None, strict_encrypted: bool = False,
     strict: bool = True, skip_stats: dict[str, Any] | None = None,
 ) -> Iterator[tuple[str, str, str, int, dict[str, Any]]]:
-    k_encs = _normalize_k_encs(k_enc)
-    fail_fast = strict or strict_encrypted or skip_stats is None
-    fname = jsonl_path.name
+    k_encs, fail_fast, fname = _normalize_k_encs(k_enc), (strict or strict_encrypted or skip_stats is None), jsonl_path.name
     try:
         with jsonl_path.open("r", encoding="utf-8") as fh:
             for line_no, raw_line in enumerate(fh, start=1):
                 stripped = raw_line.strip()
-                if not stripped:
-                    continue
-                try:
-                    obj = json.loads(stripped)
+                if not stripped: continue
+                try: obj = json.loads(stripped)
                 except json.JSONDecodeError as exc:
-                    if fail_fast:
-                        raise NaruCryptoError(f"Invalid JSON at {jsonl_path}:{line_no}: {exc}") from exc
-                    _record_skip(skip_stats, fname, "invalid_json")  # type: ignore[arg-type]
-                    continue
-                try:
-                    mode = classify_line(obj)
+                    if fail_fast: raise NaruCryptoError(f"Invalid JSON at {jsonl_path}:{line_no}: {exc}") from exc
+                    _record_skip(skip_stats, fname, "invalid_json"); continue  # type: ignore[arg-type]
+                try: mode = classify_line(obj)
                 except NaruCryptoError:
-                    if fail_fast:
-                        raise
-                    _record_skip(skip_stats, fname, "malformed_envelope")  # type: ignore[arg-type]
-                    continue
+                    if fail_fast: raise
+                    _record_skip(skip_stats, fname, "malformed_envelope"); continue  # type: ignore[arg-type]
                 if mode == "encrypted":
-                    if not k_encs:
-                        raise NaruCryptoError(f"Encrypted line at {jsonl_path}:{line_no} requires valid NARU_KEY")
-                    try:
-                        inner = decrypt_line_with_keyring(obj, k_encs)
+                    if not k_encs: raise NaruCryptoError(f"Encrypted line at {jsonl_path}:{line_no} requires valid NARU_KEY")
+                    try: inner = decrypt_line_with_keyring(obj, k_encs)
                     except NaruCryptoError:
-                        if fail_fast:
-                            raise
-                        _record_skip(skip_stats, fname, "decrypt_failed")  # type: ignore[arg-type]
-                        continue
-                    if skip_stats is not None:
-                        skip_stats["ok_lines"] = int(skip_stats.get("ok_lines", 0)) + 1
+                        if fail_fast: raise
+                        _record_skip(skip_stats, fname, "decrypt_failed"); continue  # type: ignore[arg-type]
+                    if skip_stats is not None: skip_stats["ok_lines"] = int(skip_stats.get("ok_lines", 0)) + 1
                     yield (stripped, mode, str(obj["id"]), int(obj["ts_ms"]), inner)
                 else:
-                    if strict_encrypted:
-                        raise NaruCryptoError(f"Plaintext line rejected under --strict-encrypted at {jsonl_path}:{line_no}")
+                    if strict_encrypted: raise NaruCryptoError(f"Plaintext line rejected under --strict-encrypted at {jsonl_path}:{line_no}")
                     ts_val = obj.get("ts_ms")
                     if not isinstance(ts_val, int) or isinstance(ts_val, bool):
-                        if fail_fast:
-                            raise NaruCryptoError(f"Plaintext line missing integer ts_ms at {jsonl_path}:{line_no}")
-                        _record_skip(skip_stats, fname, "invalid_ts")  # type: ignore[arg-type]
-                        continue
-                    if skip_stats is not None:
-                        skip_stats["ok_lines"] = int(skip_stats.get("ok_lines", 0)) + 1
+                        if fail_fast: raise NaruCryptoError(f"Plaintext line missing integer ts_ms at {jsonl_path}:{line_no}")
+                        _record_skip(skip_stats, fname, "invalid_ts"); continue  # type: ignore[arg-type]
+                    if skip_stats is not None: skip_stats["ok_lines"] = int(skip_stats.get("ok_lines", 0)) + 1
                     yield (stripped, mode, str(obj.get("id", "")), ts_val, obj)
     except (OSError, UnicodeDecodeError) as exc:
-        if fail_fast:
-            raise NaruCryptoError(f"Failed reading {jsonl_path}: {exc}") from exc
+        if fail_fast: raise NaruCryptoError(f"Failed reading {jsonl_path}: {exc}") from exc
         _record_skip(skip_stats, fname, "read_error")  # type: ignore[arg-type]
 
 def _read_jsonl_entries(jsonl_path: Path, k_enc: bytes | list[bytes] | None, strict_encrypted: bool = False) -> list[tuple[str, str, str, int, dict[str, Any]]]:
@@ -1017,19 +958,14 @@ def project_phone_overrides(
             prev_rev = 0
     now_ms, by_key = int(time.time() * 1000), {}
     for rule in rules:
-        if (rule.get("pattern") or "") or (rule.get("contains") or ""):
-            continue
+        if (rule.get("pattern") or "") or (rule.get("contains") or ""): continue
         pkg = sanitize_key_part(rule.get("pkg"))
-        if not pkg or pkg == "*":
-            continue
+        if not pkg or pkg == "*": continue
         ch, sender, tag = sanitize_key_part(rule.get("channel_id")), sanitize_key_part(rule.get("sender")), str(rule.get("tag") or "").strip()
-        if not TAG_PATTERN.match(tag) or (not approve_ignore and is_protected_ignore(pkg, ch, sender, tag)):
-            continue
-        if (not ch or ch == "*") and (sender and sender != "*"):
-            continue
+        if not TAG_PATTERN.match(tag) or (not approve_ignore and is_protected_ignore(pkg, ch, sender, tag)): continue
+        if (not ch or ch == "*") and (sender and sender != "*"): continue
         k = normalized_group_key(pkg, ch, sender) if (ch and ch != "*" and sender and sender != "*") else (normalized_group_key(pkg, ch, "*") if (ch and ch != "*") else normalized_group_key(pkg, "*", "*"))
-        if len(k) > 256 or k.count("|") != 2:
-            continue
+        if len(k) > 256 or k.count("|") != 2: continue
         rank, ts_u = rule_specificity(rule)[0], int(rule.get("created_ms") or now_ms)
         if k not in by_key or rank >= by_key[k][0]:
             by_key[k] = (rank, {"k": k, "t": tag, "u": ts_u, "d": False})
@@ -1050,16 +986,12 @@ def event_matches_rule(event: dict[str, Any], rule: dict[str, Any], compiled_pat
     pkg_m, chan_m, sender_m = (rule.get("pkg") or "").strip(), (rule.get("channel_id") or "").strip(), (rule.get("sender") or "").strip()
     contains_m, pat_m = rule.get("contains") or "", rule.get("pattern") or ""
     eff_pkg, eff_chan, eff_sender = ("" if pkg_m == "*" else pkg_m), ("" if chan_m == "*" else chan_m), ("" if sender_m == "*" else sender_m)
-    if not any((eff_pkg, eff_chan, eff_sender, contains_m, pat_m)):
-        return False
-    if (eff_pkg and (event.get("pkg") or "") != eff_pkg) or (eff_chan and (event.get("channel_id") or "") != eff_chan) or (eff_sender and (event.get("sender") or "") != eff_sender):
-        return False
+    if not any((eff_pkg, eff_chan, eff_sender, contains_m, pat_m)): return False
+    if (eff_pkg and (event.get("pkg") or "") != eff_pkg) or (eff_chan and (event.get("channel_id") or "") != eff_chan) or (eff_sender and (event.get("sender") or "") != eff_sender): return False
     if contains_m or pat_m:
         hay = f"{event.get('title') or ''}\n{event.get('body') or ''}"
-        if contains_m and contains_m.casefold() not in hay.casefold():
-            return False
-        if pat_m and not (compiled_pattern if compiled_pattern is not None else validate_regex(pat_m)).search(hay):
-            return False
+        if contains_m and contains_m.casefold() not in hay.casefold(): return False
+        if pat_m and not (compiled_pattern if compiled_pattern is not None else validate_regex(pat_m)).search(hay): return False
     return True
 
 def _discover_custom_tags(root: Path, k_encs: list[bytes]) -> list[str]:
@@ -1076,15 +1008,12 @@ def _discover_custom_tags(root: Path, k_encs: list[bytes]) -> list[str]:
 
 def resolve_event_tag(event: dict[str, Any], compiled_rules: list[tuple[dict[str, Any], re.Pattern[str] | None]]) -> tuple[str, str, str]:
     tag_dev = str(event.get("tag") or "unclassified")
-    if event.get("kind") in _EXEMPT_RULE_KINDS:
-        return tag_dev, tag_dev, "tag_device"
-    if event.get("tag_source") == "user_pin" or event.get("pinned") is True:
-        return tag_dev, tag_dev, "user_pin"
+    if event.get("kind") in _EXEMPT_RULE_KINDS: return tag_dev, tag_dev, "tag_device"
+    if event.get("tag_source") == "user_pin" or event.get("pinned") is True: return tag_dev, tag_dev, "user_pin"
     dev_src = "device_override" if (tag_dev != "unclassified" and tag_dev not in DEFAULT_TAGS) else "tag_device"
     best_rank, best_tag, best_src = 0, tag_dev, dev_src
     for rule, cpat in compiled_rules:
-        if not event_matches_rule(event, rule, cpat):
-            continue
+        if not event_matches_rule(event, rule, cpat): continue
         rank, src = rule_specificity(rule)
         if rank >= best_rank:
             best_rank, best_tag, best_src = rank, str(rule["tag"]), src
@@ -1107,13 +1036,11 @@ def _apply_retroactive_streaming(
     root: Path, rules: list[dict[str, Any]], k_enc: bytes | None,
     k_encs: list[bytes], force_today: bool, dry_run: bool, target_tz: dt.tzinfo | None = None,
 ) -> tuple[int, int, int]:
-    tz = target_tz if target_tz is not None else _local_tz()
-    event_files = iter_event_files(root, target_tz=tz)
+    tz, event_files = (target_tz if target_tz is not None else _local_tz()), iter_event_files(root, target_tz=target_tz)
     today_name = f"{dt.datetime.now(tz=tz).date().isoformat()}.jsonl"
     if not dry_run and not force_today and any(p.name == today_name for p in event_files):
         raise NaruValidationError(f"Refusing --retroactive on today's event file ({today_name}); pass --force-today to override")
-    compiled_rules = [compile_rule(r) for r in rules]
-    matched = updated = updated_files = 0
+    compiled_rules, matched, updated, updated_files = [compile_rule(r) for r in rules], 0, 0, 0
     for jsonl_file in event_files:
         file_changed, tmp_path, fout = False, None, None
         try:
@@ -1127,28 +1054,17 @@ def _apply_retroactive_streaming(
                     if tag_eff != tag_dev:
                         updated += 1
                         if fout is not None:
-                            mod = dict(inner, tag=tag_eff)
-                            file_changed = True
-                            fout.write((encrypt_line(mod, event_id, k_enc) if mode == "encrypted" else one_line_json(mod)) + "\n")  # type: ignore[arg-type]
-                            continue
-                if fout is not None:
-                    fout.write(raw_ln + "\n")
+                            mod, file_changed = dict(inner, tag=tag_eff), True
+                            fout.write((encrypt_line(mod, event_id, k_enc) if mode == "encrypted" else one_line_json(mod)) + "\n"); continue  # type: ignore[arg-type]
+                if fout is not None: fout.write(raw_ln + "\n")
             if fout is not None:
-                fout.flush()
-                os.fsync(fout.fileno())
-                fout.close()
-                fout = None
+                fout.flush(); os.fsync(fout.fileno()); fout.close(); fout = None
                 assert tmp_path is not None
-                if file_changed:
-                    _replace_with_retry(tmp_path, jsonl_file)
-                    updated_files += 1
-                else:
-                    tmp_path.unlink(missing_ok=True)
+                if file_changed: _replace_with_retry(tmp_path, jsonl_file); updated_files += 1
+                else: tmp_path.unlink(missing_ok=True)
         except BaseException:
-            if fout is not None:
-                fout.close()
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+            if fout is not None: fout.close()
+            if tmp_path is not None: tmp_path.unlink(missing_ok=True)
             raise
     return matched, updated, updated_files
 
@@ -1185,7 +1101,7 @@ def _build_schema_registry(custom_tags: list[str] | None = None) -> dict[str, An
             "add-rule": ["root", "tag", "pkg", "channel", "sender", "contains", "pattern", "feedback-id", "tz", "dry-run", "retroactive", "force-today", "approve-ignore", "agent"],
             "apply-rules": ["root", "batch", "tz", "dry-run", "retroactive", "force-today", "approve-ignore", "agent"],
             "list-rules": ["root", "json", "agent"], "delete-rule": ["root", "id", "dry-run", "approve-ignore", "agent"],
-            "doctor": ["root", "no-cache", "agent"], "decrypt-audio": ["input", "output", "agent"],
+            "doctor": ["root", "no-cache", "agent"], "decrypt-audio": ["input", "output", "agent"], "rekey": ["root", "old-key", "replace-files", "dry-run", "agent"],
         },
     }
 
@@ -1217,8 +1133,7 @@ def cmd_query(args: argparse.Namespace) -> int:
     cursor_val = _parse_cursor(args.cursor)
     fields = [f.strip() for f in args.fields.split(",") if f.strip()] if args.fields else None
     agent = _is_agent(args)
-    if args.limit is not None and args.limit < 0:
-        raise NaruValidationError("--limit must be >= 0")
+    if args.limit is not None and args.limit < 0: raise NaruValidationError("--limit must be >= 0")
     rulebook = load_rulebook(root, k_encs) if (not args.no_rules and rules_file_path(root).is_file()) else {}
     compiled_rules, applied_fb = [compile_rule(r) for r in rulebook.get("rules", [])], {str(x) for x in rulebook.get("applied_feedback_ids", [])}
     cache_meta: dict[str, int] = {"uncl_count": 0}
@@ -1329,7 +1244,7 @@ def cmd_cluster(args: argparse.Namespace) -> int:
 def cmd_decrypt_audio(args: argparse.Namespace) -> int:
     keyring = resolve_keyring(args.key)
     if not keyring: raise NaruCryptoError("NARU_KEY is required for decrypt-audio")
-    total = decrypt_audio_file(Path(args.input), Path(args.output), keyring[0][1])
+    total = decrypt_audio_file(Path(args.input), Path(args.output), [item[1] for item in keyring])
     _emit_agent_ok({"output": args.output, "bytes": total}) if _is_agent(args) else sys.stdout.write(f"Decrypted {total} bytes -> {args.output}\n")
     return EXIT_OK
 
@@ -1368,10 +1283,8 @@ def _validate_and_build_rule(spec: dict[str, Any], approve_ignore: bool, now_ms:
     sender, contains, pattern = str(spec.get("sender") or "").strip(), str(spec.get("contains") or ""), str(spec.get("pattern") or "")
     if not any(("" if pkg == "*" else pkg, "" if ch == "*" else ch, "" if sender == "*" else sender, contains, pattern)):
         raise NaruValidationError("Rule requires at least one non-wildcard matcher: pkg, channel, sender, contains, or pattern")
-    if not approve_ignore and is_protected_ignore(pkg, ch, sender, tag):
-        raise NaruValidationError(f"Refusing tag='ignore' on protected SMS/telecom target ({pkg}|{ch}|{sender}) without --approve-ignore")
-    if pattern:
-        validate_regex(pattern)
+    if not approve_ignore and is_protected_ignore(pkg, ch, sender, tag): raise NaruValidationError(f"Refusing tag='ignore' on protected SMS/telecom target ({pkg}|{ch}|{sender}) without --approve-ignore")
+    if pattern: validate_regex(pattern)
     rule: dict[str, Any] = {"id": compute_rule_id(pkg, ch, sender, contains, pattern), "tag": tag, "pkg": pkg, "channel_id": ch, "sender": sender, "contains": contains, "pattern": pattern, "created_ms": now_ms}
     if spec.get("source") == "user_pin" or spec.get("pinned") is True:
         rule["source"] = "user_pin"
@@ -1452,51 +1365,37 @@ def cmd_delete_rule(args: argparse.Namespace) -> int:
     return _emit_summary(args, {"dry_run": False, "deleted_id": target_id, "remaining_rules": len(remaining), "rules_path": str(saved_path), "phone_overrides": project_phone_overrides(root, remaining, k_enc, k_encs, args.approve_ignore)})
 
 def _probe_sample_decrypt(files: list[Path], k_encs: list[bytes], max_lines: int = 5) -> dict[str, Any]:
-    if not files:
-        return {"checked": 0, "ok": 0, "failed": 0, "status": "no_events"}
-    if not k_encs:
-        return {"checked": 0, "ok": 0, "failed": 0, "status": "no_key"}
+    if not files: return {"checked": 0, "ok": 0, "failed": 0, "status": "no_events"}
+    if not k_encs: return {"checked": 0, "ok": 0, "failed": 0, "status": "no_key"}
     checked = ok = failed = 0
     for fpath in reversed(files[-2:]):
-        if checked >= max_lines:
-            break
+        if checked >= max_lines: break
         try:
             with fpath.open("r", encoding="utf-8") as fh:
                 for raw in fh:
-                    if checked >= max_lines:
-                        break
+                    if checked >= max_lines: break
                     s = raw.strip()
-                    if not s:
-                        continue
+                    if not s: continue
                     checked += 1
                     try:
                         obj = json.loads(s)
-                        if classify_line(obj) == "encrypted":
-                            decrypt_line_with_keyring(obj, k_encs)
+                        if classify_line(obj) == "encrypted": decrypt_line_with_keyring(obj, k_encs)
                         ok += 1
-                    except Exception:
-                        failed += 1
-        except (OSError, UnicodeDecodeError):
-            checked += 1
-            failed += 1
-    status = "no_events" if checked == 0 else ("ok" if failed == 0 else ("failed" if ok == 0 else "partial"))
-    return {"checked": checked, "ok": ok, "failed": failed, "status": status}
+                    except Exception: failed += 1
+        except (OSError, UnicodeDecodeError): checked += 1; failed += 1
+    return {"checked": checked, "ok": ok, "failed": failed, "status": "no_events" if checked == 0 else ("ok" if failed == 0 else ("failed" if ok == 0 else "partial"))}
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     root, keyring, key_valid, kfp, key_err = Path(args.root), [], False, None, None
     try:
         keyring = resolve_keyring(args.key)
-        if keyring:
-            key_valid, kfp = True, compute_key_fingerprint(keyring[0][0])
-    except NaruCryptoError as exc:
-        key_err = str(exc)
+        if keyring: key_valid, kfp = True, compute_key_fingerprint(keyring[0][0])
+    except NaruCryptoError as exc: key_err = str(exc)
     k_encs, r_path, po_path = [i[1] for i in keyring], rules_file_path(root), phone_overrides_file_path(root)
     rule_count, rules_err = None, None
     if r_path.is_file():
-        try:
-            rule_count = len(load_rulebook(root, k_encs).get("rules", []))
-        except NaruCryptoError as exc:
-            rules_err = str(exc)
+        try: rule_count = len(load_rulebook(root, k_encs).get("rules", []))
+        except NaruCryptoError as exc: rules_err = str(exc)
     po_status: dict[str, Any] = {"exists": po_path.is_file(), "valid": False, "rev": None, "entry_count": None, "bytes": 0}
     if po_path.is_file():
         try:
@@ -1517,8 +1416,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         except Exception:
             meta_info = {"error": "invalid_json"}
     next_actions: list[str] = []
-    if sample_decrypt["status"] in ("failed", "partial"):
-        next_actions.append("Verify NARU_KEY / NARU_KEYRING for recent event archive")
+    if sample_decrypt["status"] in ("failed", "partial"): next_actions.append("Verify NARU_KEY / NARU_KEYRING for recent event archive")
     if key_valid and (not r_path.is_file() or (rule_count or 0) == 0):
         next_actions.extend(["Read AGENTS.md for Naru's 3-step self-improvement loop", "Run: python tools/naru_read.py cluster --root <archive> --tag unclassified --agent"])
     custom_tags = _discover_custom_tags(root, k_encs)
@@ -1549,6 +1447,102 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     )
     return EXIT_OK
 
+def _commit_rekey_file(tmp_path: Path, dst: Path, replace_files: bool, in_place_default: bool = False) -> None:
+    if replace_files: dst.unlink(missing_ok=True); _replace_with_retry(tmp_path, dst)
+    elif in_place_default: data = tmp_path.read_bytes(); tmp_path.unlink(missing_ok=True); write_bytes_in_place_or_create(dst, data)
+    else: _replace_with_retry(tmp_path, dst)
+
+def _iter_audio_files(root: Path) -> list[Path]:
+    if not root.exists(): return []
+    dirs = [d / "recordings" for d in sorted(root.iterdir()) if d.is_dir() and MONTH_DIR_PATTERN.match(d.name)] + ([root / "recordings"] if (root / "recordings").is_dir() else [])
+    return [p for rec in dirs if rec.is_dir() for p in sorted(rec.iterdir()) if p.is_file() and p.name.endswith(".naru")]
+
+def _stream_audio_rekey(fin: BinaryIO, fout: BinaryIO | None, dec_key: bytes, new_k_enc: bytes) -> int:
+    hdr = _read_exact(fin, 16)
+    if hdr[:8] != BLOB_MAGIC: raise NaruCryptoError("Invalid NARUENC1 header magic")
+    in_np, dec_aes, enc_aes, out_np = hdr[8:16], AESGCM(dec_key), AESGCM(new_k_enc), os.urandom(8)
+    if fout is not None: fout.write(BLOB_MAGIC + out_np)
+    idx, total, len_b = 0, 0, _read_exact(fin, 4)
+    while True:
+        clen = struct.unpack(">I", len_b)[0]
+        if clen < GCM_TAG_LEN or clen > BLOB_CHUNK_SIZE + GCM_TAG_LEN: raise NaruCryptoError(f"Invalid chunk cipher_len={clen}")
+        ct, peek = _read_exact(fin, clen), fin.read(1); fin_f = 1 if not peek else 0
+        try: pt = dec_aes.decrypt(in_np + struct.pack(">I", idx), ct, f"naru-blob:v1:{idx}:{fin_f}".encode("utf-8"))
+        except InvalidTag as exc: raise NaruCryptoError(f"Audio chunk authentication failed at chunk_idx={idx}") from exc
+        if fout is not None:
+            nct = enc_aes.encrypt(out_np + struct.pack(">I", idx), pt, f"naru-blob:v1:{idx}:{fin_f}".encode("utf-8"))
+            fout.write(struct.pack(">I", len(nct)) + nct)
+        total += len(pt)
+        if fin_f: return total
+        len_b, idx = peek + _read_exact(fin, 3), idx + 1
+
+def _rekey_audio_file(path: Path, read_k_encs: list[bytes], new_k_enc: bytes, replace_files: bool, dry_run: bool) -> int:
+    last_exc: NaruCryptoError | None = None
+    for idx, dec_key in enumerate(read_k_encs):
+        tp: Path | None = None
+        try:
+            with path.open("rb") as fin:
+                if dry_run: return _stream_audio_rekey(fin, None, dec_key, new_k_enc)
+                fd, tn = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)); tp = Path(tn)
+                with os.fdopen(fd, "wb") as fout: total = _stream_audio_rekey(fin, fout, dec_key, new_k_enc); fout.flush(); os.fsync(fout.fileno())
+            with tp.open("rb") as vf: _stream_audio_rekey(vf, None, new_k_enc, new_k_enc)
+            _commit_rekey_file(tp, path, replace_files); return total
+        except NaruCryptoError as exc:
+            if tp is not None: tp.unlink(missing_ok=True)
+            if "Audio chunk authentication failed" not in str(exc) or idx == len(read_k_encs) - 1: raise
+            last_exc = exc
+        except BaseException:
+            if tp is not None: tp.unlink(missing_ok=True)
+            raise
+    assert last_exc is not None; raise last_exc
+
+def cmd_rekey(args: argparse.Namespace) -> int:
+    root, raw_new = Path(args.root), (args.key if args.key is not None else os.environ.get("NARU_KEY", ""))
+    if not raw_new.strip(): raise NaruCryptoError("New NARU_KEY is required for rekey")
+    new_mk = parse_naru_key(raw_new); new_k_enc, new_k_mac = derive_subkeys(new_mk)
+    old_mks, seen = [], {new_mk}
+    for s in (p.strip() for src in (args.old_key or "", os.environ.get("NARU_OLD_KEY", ""), os.environ.get("NARU_KEYRING", "")) for p in src.split(",") if p.strip()):
+        mk = parse_naru_key(s)
+        if mk not in seen: seen.add(mk); old_mks.append(mk)
+    if not old_mks: raise NaruValidationError("rekey requires an old key via --old-key, NARU_OLD_KEY, or NARU_KEYRING distinct from NARU_KEY")
+    read_k_encs, ev_files, audio_files = [new_k_enc, *[derive_subkeys(m)[0] for m in old_mks]], iter_event_files(root), _iter_audio_files(root)
+    rekeyed_lines, audio_bytes, rules_rekeyed, po_rekeyed, now_ms = 0, 0, False, False, int(time.time() * 1000)
+    for jf in ev_files:
+        entries = list(_iter_jsonl_entries(jf, read_k_encs, strict=True))
+        if args.dry_run: rekeyed_lines += sum(1 for e in entries if e[1] == "encrypted"); continue
+        fd, tn = tempfile.mkstemp(prefix=f".{jf.name}.", suffix=".tmp", dir=str(jf.parent)); tp = Path(tn)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fout:
+                for raw_ln, mode, eid, _, inner in entries:
+                    if mode == "encrypted": fout.write(encrypt_line(inner, eid, new_k_enc) + "\n"); rekeyed_lines += 1
+                    else: fout.write(raw_ln + "\n")
+                fout.flush(); os.fsync(fout.fileno())
+            list(_iter_jsonl_entries(tp, [new_k_enc], strict=True)); _commit_rekey_file(tp, jf, args.replace_files)
+        except BaseException: tp.unlink(missing_ok=True); raise
+    for af in audio_files: audio_bytes += _rekey_audio_file(af, read_k_encs, new_k_enc, args.replace_files, args.dry_run)
+    for path, loader, label, eid, builder, inplace in (
+        (rules_file_path(root), load_rulebook, "Rulebook", compute_event_id("rules:v1:ai_rules", new_k_mac), lambda d: {"ts_ms": now_ms, "version": 1, "applied_feedback_ids": list(dict.fromkeys(str(x) for x in d.get("applied_feedback_ids", []))), "rules": list(d.get("rules", []))}, False),
+        (phone_overrides_file_path(root), load_phone_overrides, "phone_overrides", PHONE_OVERRIDES_ID, lambda d: {"ts_ms": now_ms, "rev": (int(d.get("rev", 0)) if isinstance(d.get("rev"), int) else 0) + 1, "entries": list(d.get("entries", []))}, not args.replace_files),
+    ):
+        if not path.is_file(): continue
+        obj = loader(root, read_k_encs)
+        if label == "Rulebook": rules_rekeyed = True
+        else: po_rekeyed = True
+        if args.dry_run: continue
+        fd, tn = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)); tp = Path(tn)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fout: fout.write(encrypt_line(builder(obj or {}), eid, new_k_enc) + "\n"); fout.flush(); os.fsync(fout.fileno())
+            _load_single_encrypted_json(tp, [new_k_enc], label); _commit_rekey_file(tp, path, args.replace_files, in_place_default=inplace)
+        except BaseException: tp.unlink(missing_ok=True); raise
+    if not args.dry_run:
+        mp, meta = root / "_meta.json", {"format_version": 1, "kit_version": KIT_VERSION, "connector": "local"}
+        if mp.is_file():
+            try: meta.update({k: v for k, v in json.loads(mp.read_text(encoding="utf-8")).items() if k in ("format_version", "kit_version", "connector")})
+            except Exception: pass
+        meta.update({"kfp": compute_key_fingerprint(new_mk), "updated_ms": now_ms})
+        atomic_write_text(mp, one_line_json(meta) + "\n"); _cache_db_path(root).unlink(missing_ok=True)
+    return _emit_summary(args, {"dry_run": bool(args.dry_run), "new_kfp": compute_key_fingerprint(new_mk), "replace_files": bool(args.replace_files), "event_files": len(ev_files), "rekeyed_lines": rekeyed_lines, "audio_files": len(audio_files), "audio_bytes": audio_bytes, "rules_rekeyed": rules_rekeyed, "phone_overrides_rekeyed": po_rekeyed, "verified_new_key_only": not args.dry_run, "next_actions": ["Delete old key(s) from AI Secrets", "Tap 'Purge Old Keys' on phone if not auto-purged", "Empty cloud Trash/version history"]})
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="naru_read.py", description="Naru v2.1 AI Reader SDK & encrypted archive CLI")
     parser.add_argument("--agent", action="store_true", help="Emit JSON envelope on stdout/stderr")
@@ -1560,36 +1554,26 @@ def build_parser() -> argparse.ArgumentParser:
     pq, pc = sub.add_parser("query", help="Query events"), sub.add_parser("cluster", help="Cluster events")
     pd, pf = sub.add_parser("decrypt-audio", help="Decrypt .m4a.naru"), sub.add_parser("pending-feedback", help="List tag_feedback")
     pr, pa = sub.add_parser("add-rule", help="Add rule"), sub.add_parser("apply-rules", help="Batch-apply JSON rules")
-    pl, px, po = sub.add_parser("list-rules", help="List rules"), sub.add_parser("delete-rule", help="Delete rule"), sub.add_parser("doctor", help="Inspect health")
-    for flag in ("--until", "--tag", "--app", "--kind", "--cursor", "--fields"):
-        pq.add_argument(flag, default=None)
-    for flag in ("--limit", "--max-body-chars", "--max-output-bytes"):
-        pq.add_argument(flag, type=int, default=None)
+    pl, px, po, pk = sub.add_parser("list-rules", help="List rules"), sub.add_parser("delete-rule", help="Delete rule"), sub.add_parser("doctor", help="Inspect health"), sub.add_parser("rekey", help="Re-encrypt archive under new key")
+    for flag in ("--until", "--tag", "--app", "--kind", "--cursor", "--fields"): pq.add_argument(flag, default=None)
+    for flag in ("--limit", "--max-body-chars", "--max-output-bytes"): pq.add_argument(flag, type=int, default=None)
     pq.add_argument("--no-rules", action="store_true")
-    pc.add_argument("--tag", default="unclassified")
-    pc.add_argument("--until", default=None)
-    pc.add_argument("--max-clusters", type=int, default=DEFAULT_MAX_CLUSTERS)
-    pc.add_argument("--max-output-bytes", type=int, default=None)
-    pc.add_argument("--no-rules", action="store_true")
-    pd.add_argument("--input", required=True)
-    pd.add_argument("--output", required=True)
+    pc.add_argument("--tag", default="unclassified"); pc.add_argument("--until", default=None); pc.add_argument("--max-clusters", type=int, default=DEFAULT_MAX_CLUSTERS); pc.add_argument("--max-output-bytes", type=int, default=None); pc.add_argument("--no-rules", action="store_true")
+    pd.add_argument("--input", required=True); pd.add_argument("--output", required=True)
     pr.add_argument("--tag", required=True)
-    for flag in ("--pkg", "--channel", "--sender", "--contains", "--pattern"):
-        pr.add_argument(flag, default="")
+    for flag in ("--pkg", "--channel", "--sender", "--contains", "--pattern"): pr.add_argument(flag, default="")
     pr.add_argument("--feedback-id", default=None)
     pa.add_argument("--batch", required=True)
     pl.add_argument("--json", action="store_true")
-    px.add_argument("--id", required=True)
-    px.add_argument("--dry-run", action="store_true")
-    px.add_argument("--approve-ignore", action="store_true")
-    for p in (pq, pc, pf, pr, pa, pl, px, po):
-        p.add_argument("--root", default=".")
+    px.add_argument("--id", required=True); px.add_argument("--dry-run", action="store_true")
+    px.add_argument("--approve-ignore", action="store_true"); pk.add_argument("--old-key", default=""); pk.add_argument("--replace-files", action="store_true"); pk.add_argument("--dry-run", action="store_true")
+    for p in (pq, pc, pf, pr, pa, pl, px, po, pk): p.add_argument("--root", default=".")
     for p in (pq, pc, pf): p.add_argument("--since", default=None); p.add_argument("--json", action="store_true"); p.add_argument("--strict", action="store_true"); p.add_argument("--strict-encrypted", action="store_true")
     for p in (pq, pc, pf, pr, pa): p.add_argument("--tz", default=None)
     for p in (pq, pc, pf, po): p.add_argument("--no-cache", action="store_true")
     for p in (pr, pa):
         for flag in ("--dry-run", "--retroactive", "--force-today", "--approve-ignore"): p.add_argument(flag, action="store_true")
-    for p in (pq, pc, pd, pf, pr, pa, pl, px, po): p.add_argument("--key", default=None); p.add_argument("--agent", dest="sub_agent", action="store_true")
+    for p in (pq, pc, pd, pf, pr, pa, pl, px, po, pk): p.add_argument("--key", default=None); p.add_argument("--agent", dest="sub_agent", action="store_true")
     return parser
 
 def main(argv: list[str] | None = None) -> int:
@@ -1608,12 +1592,11 @@ def main(argv: list[str] | None = None) -> int:
         schema = _build_schema_registry(ct)
         _emit_agent_ok(schema) if agent else sys.stdout.write(one_line_json(schema) + "\n")
         return EXIT_OK
-    if not args.command:
-        parser.error("the following arguments are required: command")
+    if not args.command: parser.error("the following arguments are required: command")
     handlers = {
         "query": cmd_query, "cluster": cmd_cluster, "decrypt-audio": cmd_decrypt_audio,
         "pending-feedback": cmd_pending_feedback, "add-rule": cmd_add_rule, "apply-rules": cmd_apply_rules,
-        "list-rules": cmd_list_rules, "delete-rule": cmd_delete_rule, "doctor": cmd_doctor,
+        "list-rules": cmd_list_rules, "delete-rule": cmd_delete_rule, "doctor": cmd_doctor, "rekey": cmd_rekey,
     }
     try:
         fn = handlers.get(args.command)

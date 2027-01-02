@@ -156,6 +156,8 @@ for %%F in (
     "src\io\github\nowwcastle\naru\Crypto.java"
     "src\io\github\nowwcastle\naru\Masker.java"
     "src\io\github\nowwcastle\naru\EventRules.java"
+    "src\io\github\nowwcastle\naru\ClassifierEngine.java"
+    "src\io\github\nowwcastle\naru\ArchiveRekeyCore.java"
     "src\io\github\nowwcastle\naru\DriveRules.java"
     "src\io\github\nowwcastle\naru\DriveException.java"
     "src\io\github\nowwcastle\naru\DriveClient.java"

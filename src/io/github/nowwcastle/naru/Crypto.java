@@ -328,6 +328,70 @@ public final class Crypto {
         return totalPlain;
     }
 
+    /**
+     * Re-encrypts a NARUENC1 stream chunk-by-chunk in RAM with a fresh random nonce prefix.
+     * Zero plaintext audio bytes are written to disk; decrypted chunk buffers are zeroed after use.
+     */
+    public static long reencryptStream(KeySet decKey, KeySet encKey, InputStream in, OutputStream out)
+            throws IOException, GeneralSecurityException {
+        if (decKey == null || encKey == null) {
+            throw new IllegalArgumentException("KeySet is null");
+        }
+        if (in == null || out == null) {
+            throw new IllegalArgumentException("Streams must not be null");
+        }
+        byte[] header = new byte[BLOB_MAGIC.length + BLOB_NONCE_PREFIX_BYTES];
+        readExactOrEof(in, header, 0, header.length, "Truncated NARUENC1 header");
+        for (int i = 0; i < BLOB_MAGIC.length; i++) {
+            if (header[i] != BLOB_MAGIC[i]) {
+                throw new GeneralSecurityException("Invalid NARUENC1 magic header");
+            }
+        }
+        byte[] inPrefix = Arrays.copyOfRange(header, BLOB_MAGIC.length, header.length);
+        byte[] outPrefix = new byte[BLOB_NONCE_PREFIX_BYTES];
+        RNG.nextBytes(outPrefix);
+        out.write(BLOB_MAGIC);
+        out.write(outPrefix);
+
+        byte[] lenBuf = new byte[4];
+        readExactOrEof(in, lenBuf, 0, 4, "Missing initial chunk length");
+        long chunkIdx = 0L;
+        long totalPlain = 0L;
+        while (true) {
+            long cipherLenUnsigned = ((lenBuf[0] & 0xFFL) << 24)
+                    | ((lenBuf[1] & 0xFFL) << 16)
+                    | ((lenBuf[2] & 0xFFL) << 8)
+                    | (lenBuf[3] & 0xFFL);
+            if (cipherLenUnsigned < GCM_TAG_BYTES || cipherLenUnsigned > BLOB_CHUNK_SIZE + GCM_TAG_BYTES) {
+                throw new GeneralSecurityException("Invalid chunk cipher length: " + cipherLenUnsigned);
+            }
+            byte[] ct = new byte[(int) cipherLenUnsigned];
+            readExactOrEof(in, ct, 0, ct.length, "Truncated encrypted chunk " + chunkIdx);
+            int peek = in.read();
+            boolean isFinal = (peek == -1);
+            byte[] pt = decryptBlobChunk(decKey.kEnc, inPrefix, chunkIdx, isFinal, ct);
+            try {
+                byte[] newCt = encryptBlobChunk(encKey.kEnc, outPrefix, chunkIdx, isFinal, pt, pt.length);
+                writeUint32Be(out, newCt.length);
+                out.write(newCt);
+                totalPlain += pt.length;
+            } finally {
+                Arrays.fill(pt, (byte) 0);
+            }
+            if (isFinal) {
+                break;
+            }
+            if (chunkIdx >= 0xFFFFFFFFL) {
+                throw new GeneralSecurityException("Blob chunk index overflow");
+            }
+            chunkIdx++;
+            lenBuf[0] = (byte) peek;
+            readExactOrEof(in, lenBuf, 1, 3, "Truncated chunk length header at chunk " + chunkIdx);
+        }
+        out.flush();
+        return totalPlain;
+    }
+
     static String b64urlNoPad(byte[] data) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(data);
     }

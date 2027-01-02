@@ -13,6 +13,8 @@
     "Crypto.java",
     "Masker.java",
     "EventRules.java",
+    "ClassifierEngine.java",
+    "ArchiveRekeyCore.java",
     "DriveRules.java",
     "DriveException.java",
     "DriveClient.java",

@@ -78,13 +78,28 @@ public final class EventRules {
                     "com.slack",
                     "com.discord",
                     "com.facebook.orca",
+                    "com.facebook.mlite",
                     "org.thoughtcrime.securesms",
                     "com.nhn.android.band",
                     "com.mattermost.rn",
                     "com.microsoft.teams",
                     "com.google.android.apps.dynamite",
                     "com.tencent.mm",
-                    "com.viber.voip"
+                    "com.viber.voip",
+                    "com.skype.raider",
+                    "com.groupme.android",
+                    "im.vector.app",
+                    "ch.threema.app",
+                    "network.loki.messenger",
+                    "com.beeper.chat",
+                    "com.wire",
+                    "com.zulipmobile",
+                    "com.skcomm.nateon.uc",
+                    "com.kakaoenterprise.kakaowork",
+                    "com.worksmobile.android",
+                    "com.tosslab.jandi.app",
+                    "com.nhnent.dooray",
+                    "com.zing.zalo"
             ))
     );
 
@@ -103,7 +118,11 @@ public final class EventRules {
                     "call",
                     "email",
                     "schedule",
+                    "work",
                     "social",
+                    "media",
+                    "news",
+                    "health",
                     "promo",
                     "system",
                     "ignore"
@@ -120,7 +139,19 @@ public final class EventRules {
                     "net.daum.android.mail",
                     "ch.protonmail.android",
                     "com.fsck.k9",
-                    "me.bluemail.mail"
+                    "me.bluemail.mail",
+                    "net.thunderbird.android",
+                    "com.readdle.spark",
+                    "com.superhuman.mail",
+                    "com.fastmail.app",
+                    "com.basecamp.hey",
+                    "com.easilydo.mail",
+                    "com.zoho.mail",
+                    "com.aol.mobile.aolapp",
+                    "de.tutao.tutanota",
+                    "eu.faircode.email",
+                    "com.ninefolders.hd3",
+                    "com.nate.android.portalmail"
             ))
     );
 
@@ -135,7 +166,27 @@ public final class EventRules {
                     "com.zhiliaoapp.musically",
                     "com.ss.android.ugc.trill",
                     "xyz.blueskyweb.app",
-                    "com.pinterest"
+                    "com.pinterest",
+                    "com.snapchat.android",
+                    "com.keylesspalace.tusky",
+                    "org.joinmastodon.android",
+                    "com.tumblr",
+                    "com.bereal.ft",
+                    "com.nextdoor",
+                    "com.quora.android",
+                    "com.patreon.android",
+                    "com.meetup",
+                    "com.towneers.www",
+                    "com.everytime.v2",
+                    "com.teamblind.blind",
+                    "com.nhn.android.navercafe",
+                    "net.daum.android.cafe",
+                    "com.dcinside.app.android",
+                    "com.ppomppu.android",
+                    "com.arcalive.app",
+                    "com.kakao.story",
+                    "com.friendscube.somoim",
+                    "com.vaultmicro.kidsnote"
             ))
     );
 
@@ -147,7 +198,12 @@ public final class EventRules {
                     "com.google.android.deskclock",
                     "com.sec.android.app.clockpackage",
                     "com.todoist",
-                    "com.microsoft.todos"
+                    "com.microsoft.todos",
+                    "com.google.android.apps.tasks",
+                    "com.ticktick.task",
+                    "com.anydo",
+                    "com.cron.calendar",
+                    "works.jubilee.timetree"
             ))
     );
 
@@ -158,83 +214,14 @@ public final class EventRules {
                     "com.google.android.dialer",
                     "com.android.dialer",
                     "com.android.incallui",
-                    "com.android.server.telecom"
+                    "com.android.server.telecom",
+                    "com.skt.prod.dialer",
+                    "com.ktcs.whowho",
+                    "gogolook.callgogolook2",
+                    "com.truecaller",
+                    "com.google.android.apps.googlevoice"
             ))
     );
-
-    private static final String[] CALL_CHANNEL_HINTS = {
-            "call", "calls", "missed_call", "incoming_call", "voicemail", "phone_call"
-    };
-    private static final String[] CALL_KEYWORDS = {
-            "부재중 전화", "부재중전화", "수신 전화", "음성사서함", "missed call", "incoming call", "voicemail"
-    };
-    private static final String[] EMAIL_CHANNEL_HINTS = {
-            "email", "new_mail", "gmail", "outlook"
-    };
-    private static final String[] SCHEDULE_CHANNEL_HINTS = {
-            "reminders", "reminder", "calendar", "schedule", "alarm"
-    };
-    private static final String[] SCHEDULE_KEYWORDS = {
-            "회의 시작", "일정 알림", "알람", "리마인더", "meeting starts", "calendar reminder", "upcoming event"
-    };
-    private static final String[] SOCIAL_CHANNEL_HINTS = {
-            "social", "likes", "followers", "mentions"
-    };
-    private static final String[] SOCIAL_KEYWORDS = {
-            "회원님을 팔로우", "좋아요를 눌렀", "댓글을 남겼", "회원님을 언급",
-            "started following you", "liked your post", "mentioned you in"
-    };
-
-    private static final String[] OTP_CHANNEL_HINTS = {
-            "otp", "2fa", "auth", "verify", "verification", "passcode", "security_code"
-    };
-    private static final String[] OTP_KEYWORDS = {
-            "인증번호", "인증 번호", "인증코드", "인증 코드", "본인인증", "본인 인증", "보안코드", "보안 코드",
-            "일회용 비밀번호", "일회용비밀번호", "확인코드", "확인 코드",
-            "verification code", "one-time password", "one-time code", "2fa", "mfa",
-            "passcode", "otp", "security code", "pin code", "auth code", "login code", "sign-in code"
-    };
-    private static final String[] PAYMENT_CHANNEL_HINTS = {
-            "payment", "pay", "card", "bank", "billing", "finance", "transaction", "account"
-    };
-    private static final String[] PAYMENT_KEYWORDS = {
-            "결제", "승인", "취소승인", "승인취소", "결제취소", "환불", "입금", "출금", "이체", "자동이체",
-            "계좌", "잔액", "청구서", "카드", "체크카드", "신용카드", "송금", "납부",
-            "payment", "paid", "charged", "transaction", "deposit", "withdrawal", "invoice", "receipt",
-            "billing", "purchase", "refund"
-    };
-    private static final String[] DELIVERY_CHANNEL_HINTS = {
-            "delivery", "shipping", "parcel", "courier", "logistics", "order_status"
-    };
-    private static final String[] DELIVERY_KEYWORDS = {
-            "배송", "배송예정", "도착예정", "발송완료", "주문접수", "택배", "운송장", "송장번호", "출고", "배달", "수령", "집하", "로켓배송",
-            "delivery", "delivered", "shipped", "shipping", "parcel", "tracking", "courier", "out for delivery", "package arrived"
-    };
-    private static final String[] PROMO_CHANNEL_HINTS = {
-            "promo", "promotion", "marketing", "ad", "ads", "event", "coupon", "benefit", "newsletter", "recommend",
-            "recommendation", "recommendations"
-    };
-    private static final String[] PROMO_KEYWORDS = {
-            "(광고)", "[광고]", "광고", "할인", "쿠폰", "특가", "프로모션", "세일", "혜택", "적립", "이벤트", "기획전",
-            "promo", "promotion", "discount", "coupon", "sale", "special offer", "deal", "cashback"
-    };
-    private static final String[] SYSTEM_CHANNEL_HINTS = {
-            "system", "sys", "service", "foreground", "sync", "backup", "update", "status", "alert_system",
-            "background", "restriction", "navigation", "car", "ongoing"
-    };
-    private static final String[] SYSTEM_KEYWORDS = {
-            "시스템", "업데이트", "동기화", "백업", "백그라운드", "배터리", "저장공간", "권한", "다운로드 완료", "보안 업데이트",
-            "system", "update available", "software update", "syncing", "backup complete", "foreground service", "low battery"
-    };
-    private static final String[] CHAT_CHANNEL_HINTS = {
-            "chat", "talk", "dm", "direct", "direct_message", "group_chat",
-            "new_message", "quiet_new_message", "messages", "messaging",
-            "message_channel", "messages_channel", "kakao", "telegram", "slack", "discord", "line"
-    };
-    private static final String[] CHAT_KEYWORDS = {
-            "새 메시지", "메시지", "답장", "채팅", "대화", "쪽지", "멘션", "사진을 보냈습니다", "동영상을 보냈습니다",
-            "new message", "replied", "mentioned you", "sent a photo", "sent a message", "direct message", "group chat"
-    };
 
     private static final DateTimeFormatter DAY_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US);
@@ -379,163 +366,49 @@ public final class EventRules {
             String title,
             String body,
             Map<String, String> overrides) {
-        if (overrides != null) {
-            String rawExact = groupKey(pkg, channelId, sender);
-            String exact = lookupOverride(overrides, rawExact);
-            if (exact != null) {
-                return exact;
-            }
-            String normExact = normalizedGroupKey(pkg, channelId, sender);
-            if (!normExact.equals(rawExact)) {
-                exact = lookupOverride(overrides, normExact);
-                if (exact != null) {
-                    return exact;
-                }
-            }
-            String rawChanWildcard = channelWildcardKey(pkg, channelId);
-            String wildcard = lookupOverride(overrides, rawChanWildcard);
-            if (wildcard != null) {
-                return wildcard;
-            }
-            String normChanWildcard = sanitizeKeyPart(pkg) + "|" + sanitizeKeyPart(channelId) + "|*";
-            if (!normChanWildcard.equals(rawChanWildcard)) {
-                wildcard = lookupOverride(overrides, normChanWildcard);
-                if (wildcard != null) {
-                    return wildcard;
-                }
-            }
-            String normPkg = sanitizeKeyPart(pkg);
-            if (!normPkg.isEmpty()) {
-                String pkgWildcard = lookupOverride(overrides, pkgWildcardKey(normPkg));
-                if (pkgWildcard != null) {
-                    return pkgWildcard;
-                }
-            }
-        }
-
-        String normPkg = pkg == null ? "" : pkg.trim().toLowerCase(Locale.US);
-        String cat = category == null ? "" : category.trim().toLowerCase(Locale.US);
-        String chan = channelId == null ? "" : channelId.trim().toLowerCase(Locale.US);
-        String combined = (safe(title) + "\n" + safe(body)).toLowerCase(Locale.US);
-
-        if (containsChannelHint(chan, OTP_CHANNEL_HINTS) || containsAny(combined, OTP_KEYWORDS)) {
-            return "otp";
-        }
-        if ("sys".equals(cat) || "progress".equals(cat) || "transport".equals(cat) || "service".equals(cat)) {
-            return "system";
-        }
-        if ("promo".equals(cat)) {
-            return "promo";
-        }
-        if (containsChannelHint(chan, PAYMENT_CHANNEL_HINTS) || containsAny(combined, PAYMENT_KEYWORDS)) {
-            return "payment";
-        }
-        if (containsChannelHint(chan, DELIVERY_CHANNEL_HINTS) || containsAny(combined, DELIVERY_KEYWORDS)) {
-            return "delivery";
-        }
-        if (containsChannelHint(chan, PROMO_CHANNEL_HINTS) || containsAny(combined, PROMO_KEYWORDS)) {
-            return "promo";
-        }
-        if (KNOWN_SYSTEM_PACKAGES.contains(normPkg)
-                || containsChannelHint(chan, SYSTEM_CHANNEL_HINTS)
-                || containsAny(combined, SYSTEM_KEYWORDS)) {
-            return "system";
-        }
-        // category == "msg" must NOT blindly map to "chat" (SmsReceiver uses category="msg").
-        if (KNOWN_CHAT_PACKAGES.contains(normPkg)
-                || containsChannelHint(chan, CHAT_CHANNEL_HINTS)
-                || containsAny(combined, CHAT_KEYWORDS)) {
-            return "chat";
-        }
-        if ("call".equals(cat) || "missed_call".equals(cat) || "voicemail".equals(cat)
-                || KNOWN_CALL_PACKAGES.contains(normPkg)
-                || containsChannelHint(chan, CALL_CHANNEL_HINTS)
-                || containsAny(combined, CALL_KEYWORDS)) {
-            return "call";
-        }
-        if ("email".equals(cat)
-                || KNOWN_EMAIL_PACKAGES.contains(normPkg)
-                || containsChannelHint(chan, EMAIL_CHANNEL_HINTS)) {
-            return "email";
-        }
-        if ("event".equals(cat) || "reminder".equals(cat) || "alarm".equals(cat)
-                || KNOWN_SCHEDULE_PACKAGES.contains(normPkg)
-                || containsChannelHint(chan, SCHEDULE_CHANNEL_HINTS)
-                || containsAny(combined, SCHEDULE_KEYWORDS)) {
-            return "schedule";
-        }
-        if ("social".equals(cat)
-                || KNOWN_SOCIAL_PACKAGES.contains(normPkg)
-                || containsChannelHint(chan, SOCIAL_CHANNEL_HINTS)
-                || containsAny(combined, SOCIAL_KEYWORDS)) {
-            return "social";
-        }
-        return "unclassified";
+        return ClassifierEngine.classify(
+                pkg, "", channelId, sender, category, "", title, body, false, false, overrides);
     }
 
-    private static String lookupOverride(Map<String, String> overrides, String key) {
-        if (key == null) {
-            return null;
-        }
-        String val = overrides.get(key);
-        if (val != null) {
-            String trimmed = val.trim();
-            if (!trimmed.isEmpty()) {
-                return trimmed;
-            }
-        }
-        return null;
+    public static String resolveTagRich(
+            String pkg,
+            String appLabel,
+            String channelId,
+            String sender,
+            String category,
+            String subText,
+            String title,
+            String body,
+            boolean isMessagingStyle,
+            boolean isOngoing,
+            Map<String, String> overrides) {
+        return ClassifierEngine.classify(
+                pkg, appLabel, channelId, sender, category, subText, title, body,
+                isMessagingStyle, isOngoing, overrides);
     }
 
-    private static boolean containsChannelHint(String chan, String[] hints) {
-        if (chan == null || chan.isEmpty() || hints == null) {
-            return false;
-        }
-        for (int i = 0; i < hints.length; i++) {
-            if (hasDelimitedToken(chan, hints[i])) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasDelimitedToken(String text, String token) {
-        if (token == null || token.isEmpty()) {
-            return false;
-        }
-        int from = 0;
-        int len = text.length();
-        int tokLen = token.length();
-        while (from <= len - tokLen) {
-            int idx = text.indexOf(token, from);
-            if (idx < 0) {
-                return false;
-            }
-            int end = idx + tokLen;
-            boolean leftOk = (idx == 0) || !isLowerAlphaNum(text.charAt(idx - 1));
-            boolean rightOk = (end == len) || !isLowerAlphaNum(text.charAt(end));
-            if (leftOk && rightOk) {
-                return true;
-            }
-            from = idx + 1;
-        }
-        return false;
-    }
-
-    private static boolean isLowerAlphaNum(char ch) {
-        return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
-    }
-
-    private static boolean containsAny(String haystack, String[] needles) {
-        if (haystack == null || haystack.isEmpty() || needles == null) {
-            return false;
-        }
-        for (int i = 0; i < needles.length; i++) {
-            if (haystack.indexOf(needles[i]) >= 0) {
-                return true;
-            }
-        }
-        return false;
+    public static String resolveTagOs(
+            String pkg,
+            String appLabel,
+            String channelId,
+            String channelName,
+            String sender,
+            String category,
+            String subText,
+            String title,
+            String body,
+            String actionHints,
+            int appCategory,
+            boolean isGame,
+            boolean isSystemApp,
+            boolean isMessagingStyle,
+            boolean isConversation,
+            boolean isOngoing,
+            Map<String, String> overrides) {
+        return ClassifierEngine.classifyOs(
+                pkg, appLabel, channelId, channelName, sender, category, subText, title, body,
+                actionHints, appCategory, isGame, isSystemApp, isMessagingStyle, isConversation,
+                isOngoing, overrides);
     }
 
     public static List<MessageEntry> extractMessages(

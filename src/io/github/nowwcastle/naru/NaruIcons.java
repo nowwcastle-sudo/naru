@@ -42,6 +42,10 @@ final class NaruIcons {
     static final int TAG_EMAIL = 39;
     static final int TAG_SCHEDULE = 40;
     static final int TAG_SOCIAL = 41;
+    static final int TAG_WORK = 42;
+    static final int TAG_MEDIA = 43;
+    static final int TAG_NEWS = 44;
+    static final int TAG_HEALTH = 45;
 
     private NaruIcons() {}
 
@@ -86,6 +90,18 @@ final class NaruIcons {
         }
         if ("social".equals(tag)) {
             return TAG_SOCIAL;
+        }
+        if ("work".equals(tag)) {
+            return TAG_WORK;
+        }
+        if ("media".equals(tag)) {
+            return TAG_MEDIA;
+        }
+        if ("news".equals(tag)) {
+            return TAG_NEWS;
+        }
+        if ("health".equals(tag)) {
+            return TAG_HEALTH;
         }
         return TAG_GENERIC;
     }
@@ -426,6 +442,48 @@ final class NaruIcons {
                     cv.drawArc(new RectF(4f, 14f, 14.4f, 21f), 180f, 180f, false, paint);
                     cv.drawCircle(16.2f, 10f, 2.2f, paint);
                     cv.drawArc(new RectF(13.2f, 14.5f, 20f, 20.5f), 205f, 155f, false, paint);
+                    break;
+                }
+                case TAG_WORK: {
+                    cv.drawRoundRect(new RectF(3.5f, 7.5f, 20.5f, 19.5f), 2f, 2f, paint);
+                    Path handle = new Path();
+                    handle.moveTo(8.5f, 7.5f);
+                    handle.lineTo(8.5f, 5.5f);
+                    handle.quadTo(8.5f, 4.5f, 9.5f, 4.5f);
+                    handle.lineTo(14.5f, 4.5f);
+                    handle.quadTo(15.5f, 4.5f, 15.5f, 5.5f);
+                    handle.lineTo(15.5f, 7.5f);
+                    cv.drawPath(handle, paint);
+                    cv.drawLine(3.5f, 12.5f, 20.5f, 12.5f, paint);
+                    break;
+                }
+                case TAG_MEDIA: {
+                    cv.drawRoundRect(new RectF(3.5f, 5.5f, 20.5f, 18.5f), 3f, 3f, paint);
+                    Path tri = new Path();
+                    tri.moveTo(10f, 8.8f);
+                    tri.lineTo(15.8f, 12f);
+                    tri.lineTo(10f, 15.2f);
+                    tri.close();
+                    cv.drawPath(tri, paint);
+                    break;
+                }
+                case TAG_NEWS: {
+                    cv.drawRoundRect(new RectF(4f, 4.5f, 20f, 19.5f), 2f, 2f, paint);
+                    cv.drawLine(7.5f, 8.5f, 16.5f, 8.5f, paint);
+                    cv.drawLine(7.5f, 12f, 16.5f, 12f, paint);
+                    cv.drawLine(7.5f, 15.5f, 12.5f, 15.5f, paint);
+                    break;
+                }
+                case TAG_HEALTH: {
+                    Path p = new Path();
+                    p.moveTo(3.5f, 12f);
+                    p.lineTo(7.5f, 12f);
+                    p.lineTo(9.8f, 6.2f);
+                    p.lineTo(13.2f, 17.8f);
+                    p.lineTo(15.8f, 10.2f);
+                    p.lineTo(17.2f, 12f);
+                    p.lineTo(20.5f, 12f);
+                    cv.drawPath(p, paint);
                     break;
                 }
                 default:

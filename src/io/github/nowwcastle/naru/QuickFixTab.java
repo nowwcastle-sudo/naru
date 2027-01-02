@@ -962,8 +962,8 @@ final class QuickFixTab {
         } else {
             int ruleCount = cachedRules.size();
             sub.setText(emptyAll
-                    ? L.t("기본 카테고리 11종 · 맞춤 규칙 " + ruleCount + "개 작동 중",
-                            "11 built-in categories · " + ruleCount + " rules active")
+                    ? L.t("기본 카테고리 15종 · 맞춤 규칙 " + ruleCount + "개 작동 중",
+                            "15 built-in categories · " + ruleCount + " rules active")
                     : L.t("다른 앱 이름, 발신자, 본문 키워드로 찾아보세요.",
                             "Try another app name, sender, or keyword."));
         }
@@ -1597,11 +1597,19 @@ final class QuickFixTab {
         List<String> upperChips = QuickFixBatchBar.nonIgnoreBuiltInTags();
         boolean hasIgnore = EventRules.DEFAULT_TAGS.contains("ignore");
         int gap = UiKit.dp(c, 4);
+        int totalBuiltIn = upperChips.size();
+        // Keep a clean 3-column grid: when 13 non-ignore chips leave 1 slot in the 5th row,
+        // place ignore and + Custom right alongside it for a symmetric 5 x 3 layout.
+        int fullRowsEnd = (totalBuiltIn / CHIPS_PER_ROW) * CHIPS_PER_ROW;
+        int remBuiltIn = totalBuiltIn - fullRowsEnd;
+        boolean packOne = (remBuiltIn == 1) && hasIgnore;
+        boolean packTwo = (remBuiltIn == 2) && hasIgnore;
+        boolean packBottom = packOne || packTwo;
 
-        for (int start = 0; start < upperChips.size(); start += CHIPS_PER_ROW) {
+        for (int start = 0; start < (packBottom ? fullRowsEnd : totalBuiltIn); start += CHIPS_PER_ROW) {
             LinearLayout row = new LinearLayout(c);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            int end = Math.min(start + CHIPS_PER_ROW, upperChips.size());
+            int end = Math.min(start + CHIPS_PER_ROW, packBottom ? fullRowsEnd : totalBuiltIn);
 
             for (int i = start; i < end; i++) {
                 final String tag = upperChips.get(i);
@@ -1632,6 +1640,21 @@ final class QuickFixTab {
 
         LinearLayout bottomRow = new LinearLayout(c);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        if (packBottom) {
+            for (int i = fullRowsEnd; i < totalBuiltIn; i++) {
+                final String tailTag = upperChips.get(i);
+                LinearLayout tailChip = makeTagChip(c, t, tailTag, false, false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        requestTagApply(c, host, cardOuter, group, tailTag, scopeMode[0], committed);
+                    }
+                });
+                LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                ltLp.setMargins(gap, gap, gap, gap);
+                bottomRow.addView(tailChip, ltLp);
+            }
+        }
         if (hasIgnore) {
             LinearLayout ignoreChip = makeTagChip(c, t, "ignore", true, false, new View.OnClickListener() {
                 @Override
@@ -1659,12 +1682,26 @@ final class QuickFixTab {
                                 });
                     }
                 });
-        LinearLayout.LayoutParams cuLp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f);
-        cuLp.setMargins(gap, gap, gap, gap);
-        bottomRow.addView(customChip, cuLp);
-        card.addView(bottomRow, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        if (packTwo) {
+            // Symmetric 5 x 3 built-in grid (14 non-ignore + ignore), then full-width dashed + Custom row.
+            card.addView(bottomRow, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            LinearLayout customRow = new LinearLayout(c);
+            customRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams cuLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            cuLp.setMargins(gap, gap, gap, gap);
+            customRow.addView(customChip, cuLp);
+            card.addView(customRow, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        } else {
+            LinearLayout.LayoutParams cuLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, packOne ? 1f : 2f);
+            cuLp.setMargins(gap, gap, gap, gap);
+            bottomRow.addView(customChip, cuLp);
+            card.addView(bottomRow, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
     }
 
     private static LinearLayout makeTagChip(

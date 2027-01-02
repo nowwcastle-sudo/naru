@@ -2,6 +2,7 @@ package io.github.nowwcastle.naru;
 
 import android.Manifest;
 import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Person;
 import android.content.ComponentName;
@@ -43,7 +44,8 @@ public final class NotiService extends NotificationListenerService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService bgExec = Executors.newSingleThreadExecutor();
     private final Map<String, Long> lastChild = new ConcurrentHashMap<String, Long>();
-    private final Map<String, String> appLabels = new ConcurrentHashMap<String, String>();
+    private final Map<String, AppMeta> appMetas = new ConcurrentHashMap<String, AppMeta>();
+    static volatile NotiService activeInstance;
     private final Map<String, Long> seenMessages = Collections.synchronizedMap(
             new LinkedHashMap<String, Long>(MAX_SEEN_MSGS + 16, 0.75f, true) {
                 @Override
@@ -56,39 +58,68 @@ public final class NotiService extends NotificationListenerService {
     private volatile String cachedDefaultSmsPkg = "";
     private volatile long lastSmsPkgCheckMs;
 
+    static final class AppMeta {
+        final String label;
+        final int appCategory;
+        final boolean isGame;
+        final boolean isSystemApp;
+
+        AppMeta(String label, int appCategory, boolean isGame, boolean isSystemApp) {
+            this.label = label;
+            this.appCategory = appCategory;
+            this.isGame = isGame;
+            this.isSystemApp = isSystemApp;
+        }
+    }
+
     private static final class NotificationSnapshot {
         final String pkg;
         final String sbnKey;
         final long postTime;
         final String channelId;
+        final String channelName;
         final String category;
         final String title;
         final String conversationKey;
+        final String classifierSubText;
+        final String actionHints;
         final String fallbackBody;
         final List<EventRules.MessageEntry> messages;
         final Set<String> missingTimeTexts;
+        final boolean isConversation;
+        final boolean isOngoing;
 
         NotificationSnapshot(
                 String pkg,
                 String sbnKey,
                 long postTime,
                 String channelId,
+                String channelName,
                 String category,
                 String title,
                 String conversationKey,
+                String classifierSubText,
+                String actionHints,
                 String fallbackBody,
                 List<EventRules.MessageEntry> messages,
-                Set<String> missingTimeTexts) {
+                Set<String> missingTimeTexts,
+                boolean isConversation,
+                boolean isOngoing) {
             this.pkg = pkg;
             this.sbnKey = sbnKey;
             this.postTime = postTime;
             this.channelId = channelId;
+            this.channelName = channelName;
             this.category = category;
             this.title = title;
             this.conversationKey = conversationKey;
+            this.classifierSubText = classifierSubText;
+            this.actionHints = actionHints;
             this.fallbackBody = fallbackBody;
             this.messages = messages;
             this.missingTimeTexts = missingTimeTexts;
+            this.isConversation = isConversation;
+            this.isOngoing = isOngoing;
         }
     }
 
@@ -110,19 +141,38 @@ public final class NotiService extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
         super.onListenerConnected();
+        activeInstance = this;
         Config.ensureNaruKey(this);
         BridgeService.start(this);
         SinkDispatcher.kickAll(this);
+        try {
+            bgExec.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        ClassifierAudit.captureAndLog(NotiService.this);
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     @Override
     public void onListenerDisconnected() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         super.onListenerDisconnected();
         requestRebindIfNeeded(this);
     }
 
     @Override
     public void onDestroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         mainHandler.removeCallbacksAndMessages(null);
         bgExec.shutdownNow();
         super.onDestroy();
@@ -174,10 +224,39 @@ public final class NotiService extends NotificationListenerService {
             StatusBarNotification sbn,
             Notification n,
             String pkg) {
+        RankingMap rm = null;
+        try {
+            rm = getCurrentRanking();
+        } catch (Exception ignored) {
+        }
+        return snapshotNotification(sbn, n, pkg, rm);
+    }
+
+    private NotificationSnapshot snapshotNotification(
+            StatusBarNotification sbn,
+            Notification n,
+            String pkg,
+            RankingMap rm) {
         long now = System.currentTimeMillis();
         long postTime = EventRules.liveTimestamp(sbn.getPostTime(), now);
         String sbnKey = EventRules.safe(sbn.getKey());
         String channelId = EventRules.safe(n.getChannelId());
+        String channelName = "";
+        boolean isConversation = false;
+        if (rm != null && !sbnKey.isEmpty()) {
+            try {
+                Ranking rk = new Ranking();
+                if (rm.getRanking(sbnKey, rk)) {
+                    NotificationChannel nc = rk.getChannel();
+                    if (nc != null && nc.getName() != null) {
+                        channelName = nc.getName().toString().trim();
+                    }
+                    isConversation = (Build.VERSION.SDK_INT >= 31 && rk.isConversation())
+                            || (Build.VERSION.SDK_INT >= 30 && rk.getConversationShortcutInfo() != null);
+                }
+            } catch (Exception ignored) {
+            }
+        }
         String category = EventRules.safe(n.category);
         Bundle extras = n.extras == null ? Bundle.EMPTY : n.extras;
 
@@ -185,13 +264,18 @@ public final class NotiService extends NotificationListenerService {
         if (title.isEmpty()) {
             title = charSeqStr(extras.getCharSequence(Notification.EXTRA_TITLE_BIG));
         }
-        String conversationKey = charSeqStr(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
+        String rawSubText = charSeqStr(extras.getCharSequence(Notification.EXTRA_SUB_TEXT));
+        String rawSummaryText = charSeqStr(extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT));
+        String convTitle = charSeqStr(extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE));
+        String conversationKey = convTitle;
         if (conversationKey.isEmpty()) {
-            conversationKey = charSeqStr(extras.getCharSequence(Notification.EXTRA_SUB_TEXT));
+            conversationKey = rawSubText;
         }
         if (conversationKey.isEmpty()) {
             conversationKey = title;
         }
+        String classifierSubText = joinUniqueNonEmpty(convTitle, rawSubText, rawSummaryText);
+        String actionHints = extractActionHints(n);
 
         List<EventRules.MessageEntry> msgList = new ArrayList<EventRules.MessageEntry>();
         Set<String> missingTimeTexts = Collections.emptySet();
@@ -222,18 +306,32 @@ public final class NotiService extends NotificationListenerService {
         if (fallbackBody.isEmpty()) {
             fallbackBody = charSeqStr(extras.getCharSequence(Notification.EXTRA_TEXT));
         }
+        if (fallbackBody.isEmpty()) {
+            fallbackBody = extractTextLines(extras);
+        }
+        if (fallbackBody.isEmpty()) {
+            fallbackBody = charSeqStr(extras.getCharSequence(Notification.EXTRA_INFO_TEXT));
+        }
+        if (fallbackBody.isEmpty()) {
+            fallbackBody = charSeqStr(n.tickerText);
+        }
 
         return new NotificationSnapshot(
                 pkg,
                 sbnKey,
                 postTime,
                 channelId,
+                channelName,
                 category,
                 title,
                 conversationKey,
+                classifierSubText,
+                actionHints,
                 fallbackBody,
                 msgList,
-                missingTimeTexts);
+                missingTimeTexts,
+                isConversation,
+                (n.flags & Notification.FLAG_ONGOING_EVENT) != 0);
     }
 
     private void processSnapshotAsync(final NotificationSnapshot snap) {
@@ -302,7 +400,8 @@ public final class NotiService extends NotificationListenerService {
 
         OutboxStore db = OutboxStore.get(this);
         Map<String, String> overrides = db.tagOverrides();
-        String appLabel = null;
+        AppMeta meta = resolveAppMeta(snap.pkg);
+        String appLabel = meta.label;
         boolean anyInserted = false;
         boolean anyUrgent = false;
 
@@ -325,21 +424,27 @@ public final class NotiService extends NotificationListenerService {
                 continue;
             }
 
-            String tag = EventRules.resolveTag(
+            String tag = EventRules.resolveTagOs(
                     snap.pkg,
+                    appLabel,
                     snap.channelId,
+                    snap.channelName,
                     effSender,
                     snap.category,
+                    snap.classifierSubText,
                     snap.title,
                     entry.text,
+                    snap.actionHints,
+                    meta.appCategory,
+                    meta.isGame,
+                    meta.isSystemApp,
+                    !snap.messages.isEmpty(),
+                    snap.isConversation,
+                    snap.isOngoing,
                     overrides);
             if (EventRules.shouldDrop(tag, snap.pkg, excludedApps)) {
                 markSeenMessage(dedupKey, entry.tsMs);
                 continue;
-            }
-
-            if (appLabel == null) {
-                appLabel = resolveAppLabel(snap.pkg);
             }
             String groupKey = EventRules.normalizedGroupKey(snap.pkg, snap.channelId, effSender);
             if ("unclassified".equals(tag)) {
@@ -459,26 +564,107 @@ public final class NotiService extends NotificationListenerService {
         return "";
     }
 
-    private String resolveAppLabel(String pkg) {
-        String cached = appLabels.get(pkg);
+    private AppMeta resolveAppMeta(String pkg) {
+        AppMeta cached = appMetas.get(pkg);
         if (cached != null) {
             return cached;
         }
-        String label = pkg;
-        try {
-            PackageManager pm = getPackageManager();
-            ApplicationInfo ai = getAppInfo(pm, pkg);
-            CharSequence cs = pm.getApplicationLabel(ai);
-            if (cs != null && cs.length() > 0) {
-                label = cs.toString();
+        AppMeta meta = lookupAppMeta(this, pkg);
+        if (appMetas.size() >= MAX_APP_LABEL_CACHE) {
+            appMetas.clear();
+        }
+        appMetas.put(pkg, meta);
+        return meta;
+    }
+
+    @SuppressWarnings("deprecation")
+    static AppMeta lookupAppMeta(Context c, String pkg) {
+        String label = EventRules.safe(pkg);
+        int appCat = ClassifierEngine.APP_CAT_UNDEFINED;
+        boolean isGame = false;
+        boolean isSys = false;
+        if (c != null && pkg != null && !pkg.isEmpty()) {
+            try {
+                PackageManager pm = c.getPackageManager();
+                ApplicationInfo ai = getAppInfo(pm, pkg);
+                CharSequence cs = pm.getApplicationLabel(ai);
+                if (cs != null && cs.length() > 0) {
+                    label = cs.toString();
+                }
+                if (Build.VERSION.SDK_INT >= 26) {
+                    appCat = ai.category;
+                }
+                isGame = (ai.flags & ApplicationInfo.FLAG_IS_GAME) != 0
+                        || appCat == ClassifierEngine.APP_CAT_GAME;
+                isSys = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
-        if (appLabels.size() >= MAX_APP_LABEL_CACHE) {
-            appLabels.clear();
+        return new AppMeta(label, appCat, isGame, isSys);
+    }
+
+    private static String extractActionHints(Notification n) {
+        if (n == null || n.actions == null || n.actions.length == 0) {
+            return "";
         }
-        appLabels.put(pkg, label);
-        return label;
+        StringBuilder sb = new StringBuilder();
+        int max = Math.min(4, n.actions.length);
+        for (int i = 0; i < max; i++) {
+            Notification.Action a = n.actions[i];
+            if (a == null || a.title == null) {
+                continue;
+            }
+            String t = a.title.toString().trim();
+            if (t.isEmpty()) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(" | ");
+            }
+            sb.append(t);
+            if (sb.length() >= 120) {
+                break;
+            }
+        }
+        return EventRules.clip(sb, 120);
+    }
+
+    private static String extractTextLines(Bundle extras) {
+        CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+        if (lines == null || lines.length == 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            String ln = charSeqStr(lines[i]);
+            if (ln.isEmpty()) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(ln);
+            if (sb.length() >= EventRules.MAX_BODY_CHARS) {
+                break;
+            }
+        }
+        return EventRules.clip(sb, EventRules.MAX_BODY_CHARS);
+    }
+
+    private static String joinUniqueNonEmpty(String a, String b, String c) {
+        StringBuilder sb = new StringBuilder();
+        if (!a.isEmpty()) {
+            sb.append(a);
+        }
+        if (!b.isEmpty() && !b.equals(a)) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(b);
+        }
+        if (!c.isEmpty() && !c.equals(a) && !c.equals(b)) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     @SuppressWarnings("deprecation")

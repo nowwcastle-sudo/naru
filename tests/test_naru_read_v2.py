@@ -459,13 +459,13 @@ class NaruReadV2Tests(unittest.TestCase):
 
             # doctor reports ok + reads _meta.json
             (root / "_meta.json").write_text(
-                json.dumps({"format_version": 1, "kit_version": 4, "connector": "gdrive", "kfp": "12345678", "updated_ms": 1798416002000}),
+                json.dumps({"format_version": 1, "kit_version": 5, "connector": "gdrive", "kfp": "12345678", "updated_ms": 1798416002000}),
                 encoding="utf-8",
             )
             r_doc_ok = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=new_str, keyring=old_str)
             doc_ok = json.loads(r_doc_ok.stdout.strip())["data"]
             self.assertEqual(doc_ok["sample_decrypt"]["status"], "ok")
-            self.assertEqual(doc_ok["meta"]["kit_version"], 4)
+            self.assertEqual(doc_ok["meta"]["kit_version"], 5)
             self.assertEqual(doc_ok["meta"]["connector"], "gdrive")
 
     def test_v21_tz_window_version_schema_and_cache_isolation(self) -> None:
@@ -488,7 +488,7 @@ class NaruReadV2Tests(unittest.TestCase):
 
             r_ver = _run_cli(["--version"])
             self.assertEqual(r_ver.returncode, 0)
-            self.assertIn("kit/4", r_ver.stdout)
+            self.assertIn("kit/5", r_ver.stdout)
 
             r_sch = _run_cli(["--schema"])
             sch = json.loads(r_sch.stdout.strip())

@@ -1014,6 +1014,7 @@ public final class Config {
                 .putInt(K_OD_KIT_VER, 0)
                 .putLong(K_OD_LAST_OVR_MS, 0L)
                 .commit();
+        CloudKitHelper.clearSinkCache(c, OutboxStore.SINK_ONEDRIVE);
     }
 
     public static int onedriveKitVersion(Context c) {
@@ -1082,6 +1083,7 @@ public final class Config {
                 .putInt(K_WD_KIT_VER, 0)
                 .putLong(K_WD_LAST_OVR_MS, 0L)
                 .commit();
+        CloudKitHelper.clearSinkCache(c, OutboxStore.SINK_WEBDAV);
     }
 
     public static boolean webdavActive(Context c) {

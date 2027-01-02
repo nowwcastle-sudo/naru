@@ -16,6 +16,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Locale;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
@@ -89,6 +92,9 @@ public final class WebDavClient {
     public static String buildAuthHeader(String user, String secret) {
         String u = user == null ? "" : user.trim();
         String s = secret == null ? "" : secret;
+        if (u.indexOf('\r') >= 0 || u.indexOf('\n') >= 0 || s.indexOf('\r') >= 0 || s.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("Credentials must not contain line breaks");
+        }
         if (!u.isEmpty()) {
             String raw = u + ":" + s;
             return "Basic " + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
@@ -152,8 +158,7 @@ public final class WebDavClient {
             cur.append('/').append(encodeSegment(seg));
             String dirUrl = cur.toString() + "/";
             int status = sendDavMethod(dirUrl, "MKCOL", authHeader, null);
-            if (status == 201 || status == 200 || status == 204 || status == 405
-                    || status == 301 || status == 302 || status == 409) {
+            if (status == 201 || status == 200 || status == 204 || status == 405) {
                 continue;
             }
             throw new DriveException(status, "WebDAV MKCOL failed (HTTP " + status + ")", 0L);
@@ -347,19 +352,27 @@ public final class WebDavClient {
 
         Socket rawSocket = new Socket();
         rawSocket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+        rawSocket.setSoTimeout(READ_TIMEOUT_MS);
         Socket sock = rawSocket;
         try {
             if (tls) {
                 SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
                 SSLSocket ssl = (SSLSocket) sf.createSocket(rawSocket, host, port, true);
+                SSLParameters params = ssl.getSSLParameters();
+                params.setEndpointIdentificationAlgorithm("HTTPS");
+                ssl.setSSLParameters(params);
+                ssl.setSoTimeout(READ_TIMEOUT_MS);
                 ssl.startHandshake();
+                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.getSession())) {
+                    ssl.close();
+                    throw new SSLException("TLS hostname verification failed for " + host);
+                }
                 sock = ssl;
             }
-            sock.setSoTimeout(READ_TIMEOUT_MS);
             StringBuilder req = new StringBuilder(256);
             req.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");
             req.append("Host: ").append(hostHeader).append("\r\n");
-            req.append("User-Agent: Naru/2.1\r\n");
+            req.append("User-Agent: Naru/2.2\r\n");
             if (depth != null) {
                 req.append("Depth: ").append(depth).append("\r\n");
             }

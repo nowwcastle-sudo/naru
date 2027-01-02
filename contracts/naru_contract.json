@@ -10,7 +10,7 @@
   "phone_overrides_id": "phone_overrides",
   "phone_overrides_max_entries": 500,
   "phone_overrides_max_bytes": 65536,
-  "kit_version": 4,
+  "kit_version": 5,
   "db_version": 3,
   "year_2000_ms": 946684800000,
   "year_2100_ms": 4102444800000,

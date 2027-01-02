@@ -24,7 +24,7 @@ import javax.crypto.AEADBadTagException;
 
 public final class GoogleDriveSink implements StorageSink {
 
-    public static final int KIT_VERSION = 4;
+    public static final int KIT_VERSION = 5;
     private static final long FOLDER_CACHE_TTL_MS = 6L * 3600_000L;
     private static final long OVERRIDES_PULL_TTL_MS = 6L * 3600_000L;
     private static final int MAX_FOLDER_CACHE_ENTRIES = 256;
@@ -314,9 +314,11 @@ public final class GoogleDriveSink implements StorageSink {
                 if (Config.driveAccountEpoch() != epoch) {
                     return;
                 }
-                OutboxStore.get(c).replaceRemoteOverrides(doc.toActiveOverrideMap(), now);
+                if (doc.rev >= Config.overridesRev(c)) {
+                    OutboxStore.get(c).replaceRemoteOverrides(doc.toActiveOverrideMap(), now);
+                    Config.setOverridesRev(c, doc.rev);
+                }
                 Config.setOverridesStatus(c, Config.OVR_OK);
-                Config.setOverridesRev(c, doc.rev);
                 Config.setOverridesModifiedTime(c, remoteMod);
                 Config.setLastOverridesCheckMs(c, now);
             }

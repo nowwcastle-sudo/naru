@@ -165,6 +165,20 @@ final class CloudKitHelper {
         return byDay;
     }
 
+    static void clearSinkCache(Context c, String sinkId) {
+        if (c == null || sinkId == null || sinkId.isEmpty()) {
+            return;
+        }
+        File dir = new File(new File(c.getApplicationContext().getFilesDir(), "sink_cache"), sinkId);
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                f.delete();
+            }
+        }
+        dir.delete();
+    }
+
     static void applyRemoteOverridesBytes(Context c, byte[] raw) {
         if (raw == null || raw.length == 0) {
             return;
@@ -172,7 +186,10 @@ final class CloudKitHelper {
         try {
             Crypto.KeySet keys = Config.getKeySet(c);
             PhoneOverridesCodec.OverridesDoc doc = PhoneOverridesCodec.parseEncryptedBytes(keys, raw);
-            OutboxStore.get(c).replaceRemoteOverrides(doc.toActiveOverrideMap(), System.currentTimeMillis());
+            if (doc.rev >= Config.overridesRev(c)) {
+                OutboxStore.get(c).replaceRemoteOverrides(doc.toActiveOverrideMap(), System.currentTimeMillis());
+                Config.setOverridesRev(c, doc.rev);
+            }
         } catch (Exception ignored) {
             // Never disrupt uploads or wipe local rules on corrupt/mismatched secondary override pulls.
         }

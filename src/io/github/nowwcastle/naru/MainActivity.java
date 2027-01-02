@@ -60,6 +60,8 @@ public final class MainActivity extends Activity
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 33) {
             setRecentsScreenshotEnabled(false);
+        } else {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         }
         Config.ensureNaruKey(this);
         NaruTheme.applySystemBars(this);

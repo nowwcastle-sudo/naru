@@ -1805,7 +1805,7 @@ final class SettingsTab {
     private static void showPauseSnoozeDialog(final Context c, final Host host) {
         NaruTheme.newAlertDialog(c)
                 .setTitle(L.t("수집·전송 일시정지", "Pause Capture & Sync"))
-                .setMessage(L.t("1시간 뒤 자동으로 다시 켜거나, 직접 켤 때까지 멈출 수 있습니다.", "Pause for 1 hour with auto-resume, or until you resume manually."))
+                .setMessage(L.t("1시간 뒤 자동으로 다시 켜거나, 직접 켤 때까지 멈출 수 있습니다. 멈춘 동안 도착한 알림은 저장되지 않습니다.", "Pause for 1 hour with auto-resume, or until you resume manually. Alerts received while paused will not be saved."))
                 .setNegativeButton(L.t("취소", "Cancel"), null)
                 .setNeutralButton(L.t("직접 켤 때까지", "Until Resumed"), new DialogInterface.OnClickListener() {
                     @Override
@@ -1834,7 +1834,7 @@ final class SettingsTab {
         boolean keyMismatch = Config.OVR_KEY_MISMATCH.equals(Config.overridesStatus(c));
         String badge = keyMismatch
                 ? L.t("키 확인", "KEY WARN")
-                : (paired ? L.t("연결됨", "PAIRED") : "ZERO-SECRET");
+                : (paired ? L.t("연결됨", "PAIRED") : L.t("연결 대기", "SETUP"));
         LinearLayout body = UiKit.addCollapsibleHeader(
                 c,
                 card,
@@ -1933,6 +1933,10 @@ final class SettingsTab {
         body.addView(UiKit.makeSmallLabel(
                 c, L.t("AI 비서 연결 안내문 미리보기 (비밀키 미포함)", "AI Setup Prompt Preview (no secret key)")));
         body.addView(makePromptPreviewWell(c, t, buildAiOnboardingPrompt(c), 128));
+        body.addView(UiKit.makeSmallLabel(
+                c,
+                L.t("PC·맥·서버에서 클라우드 폴더와 Python을 실행할 수 있는 AI 에이전트(Codex, Gemini CLI, Cursor 등)에 붙여 넣으세요. 일반 스마트폰 웹 채팅창은 폴더를 직접 읽지 못합니다. 새 AI 규칙을 즉시 받아오려면 '지금 동기화'를 누르세요.",
+                    "Paste into a desktop or server AI agent with cloud-folder and Python access (Codex, Gemini CLI, Cursor, local agents). Standard mobile web chats cannot read synced folders. Tap Sync Now anytime to pull new AI rules immediately.")));
 
         LinearLayout pRow = new LinearLayout(c);
         pRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2040,7 +2044,7 @@ final class SettingsTab {
                     == PackageManager.PERMISSION_GRANTED;
             UiKit.addPermissionRow(c, body,
                     L.t("상태 알림 권한 (Android 13+)", "Status Notifications (Android 13+)"),
-                    postNotiOk ? L.t("허용됨", "Granted") : L.t("필요", "Required"),
+                    postNotiOk ? L.t("허용됨", "Granted") : L.t("권장 (빠른 버튼)", "Recommended"),
                     postNotiOk,
                     postNotiOk ? L.t("확인", "Check") : L.t("권한 요청", "Allow"),
                     new View.OnClickListener() {
@@ -2879,7 +2883,7 @@ final class SettingsTab {
     private static void confirmRegenerateKey(final Context c, final Host host) {
         NaruTheme.newAlertDialog(c)
                 .setTitle(L.t("새 NARU_KEY 생성", "Generate New NARU_KEY"))
-                .setMessage(L.t("새 키를 생성하면 이후 암호화되는 이벤트와 녹음만 새 키로 복호화됩니다. 계속 진행하시겠습니까?", "Future events and audio will use the new key. Continue?"))
+                .setMessage(L.t("기존 암호화 기록과 AI 규칙을 계속 읽으려면 먼저 이전 키를 백업하세요. 새 키 생성 후 기록은 새 키로만 암호화·복호화됩니다. 계속 진행하시겠습니까?", "Back up your current key first if you need to read past logs or AI rules. Future logs and audio will use only the new key. Continue?"))
                 .setNegativeButton(L.t("취소", "Cancel"), null)
                 .setPositiveButton(L.t("생성", "Generate"), new DialogInterface.OnClickListener() {
                     @Override

@@ -300,6 +300,9 @@ public final class WebDavPresets {
             String path = uri.getRawPath() == null ? "" : stripTrailingSlashes(uri.getRawPath());
 
             if (PRESET_SYNOLOGY.equals(normPreset)) {
+                if (port <= 0 && !path.isEmpty()) {
+                    return scheme + "://" + host + path;
+                }
                 int effPort = port > 0 ? port : 5006;
                 String base = scheme + "://" + host + ":" + effPort;
                 return path.isEmpty() ? base : base + path;

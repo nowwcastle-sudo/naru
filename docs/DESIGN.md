@@ -1,6 +1,6 @@
 # Naru v2.0 — Design System ("Obsidian Ferry & Mineral Alabaster")
 
-Precision machined hardware-instrument design system for **Naru v2.0** (`io.github.nowwcastle.naru`), an open-source, zero-knowledge Android context bridge.
+Precision machined hardware-instrument design system for **Naru v2.2** (`io.github.nowwcastle.naru`), a source-available (`MITNC-1.0`), zero-knowledge Android context bridge.
 
 Reference anchors: **Nothing OS 3.0**, **Teenage Engineering**, **Linear Mobile**, **Raycast**, **Mullvad VPN**, **Things 3**, and **Apple iOS 18 Control Center / Passwords**.
 

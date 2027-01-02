@@ -1,6 +1,6 @@
 # Naru v2.0 Adversarial Codebase Hardening Audit
 
-**Scope**: Complete source-level audit of Naru v2.0 (`io.github.nowwcastle.naru`, `Apache-2.0`, `minSdkVersion=29`, `targetSdkVersion=36`) across the baseline 21 (now 30 after UI/OAuth/Theme decomposition and Wave 1B codecs `PhoneOverridesCodec.java`/`SmsDedup.java`) Java source files under `src/io/github/nowwcastle/naru/`, 2 variant manifests (`manifest/AndroidManifest.core.xml`, `manifest/AndroidManifest.full.xml`), `build.bat`, `tools/gen_build_config.ps1`, `drive_kit/AGENTS.md`, `drive_kit/tools/naru_read.py`, and all 10 Java/Python test files (5 pure-Java + 5 Python).
+**Scope**: Complete source-level audit of Naru v2.0 (`io.github.nowwcastle.naru`, `MITNC-1.0` — historical baseline, `minSdkVersion=29`, `targetSdkVersion=36`) across the baseline 21 (now 30 after UI/OAuth/Theme decomposition and Wave 1B codecs `PhoneOverridesCodec.java`/`SmsDedup.java`) Java source files under `src/io/github/nowwcastle/naru/`, 2 variant manifests (`manifest/AndroidManifest.core.xml`, `manifest/AndroidManifest.full.xml`), `build.bat`, `tools/gen_build_config.ps1`, `drive_kit/AGENTS.md`, `drive_kit/tools/naru_read.py`, and all 10 Java/Python test files (5 pure-Java + 5 Python).
 
 **Result Summary**:
 - **22 total defects** identified (`F01`–`F22`: 9 known baseline issues + 13 newly uncovered concurrency, SQLite `CursorWindow`, memory-retention, SAF edge-case, IPC/UI-jank, API 29–36 compatibility, and Windows APK asset-path defects).

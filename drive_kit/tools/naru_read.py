@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Naru v2.1 AI Reader SDK & CLI (`naru_read.py`).
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["cryptography"]
+# ///
+"""Naru v2.2 AI Reader SDK & CLI (`naru_read.py`).
 
 Pure Python 3.10+ stdlib + `cryptography` reader, streaming audio decryptor,
 clusterer, ReDoS-guarded rule manager, and phone_overrides projector.
@@ -13,8 +17,15 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 from zoneinfo import ZoneInfo
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+try:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ModuleNotFoundError:
+    if "--agent" in sys.argv:
+        sys.stderr.write(json.dumps({"ok": False, "error": {"code": "DEPENDENCY_ERROR", "message": "Missing Python package 'cryptography'", "next_action": "Run: uv run --with cryptography python tools/naru_read.py ... (or: pip install cryptography)"}}, ensure_ascii=False) + "\n")
+    else:
+        sys.stderr.write("error: missing Python package 'cryptography'. Run: pip install cryptography (or: uv run --with cryptography python tools/naru_read.py ...)\n")
+    raise SystemExit(1)
 
 KEY_PREFIX = "naru1_"
 KEY_PATTERN = re.compile(r"^naru1_([A-Za-z0-9_-]{43})$")
@@ -35,7 +46,7 @@ KEY_FINGERPRINT_LABEL = b"naru:kfp:v1"
 PHONE_OVERRIDES_ID = "phone_overrides"
 PHONE_OVERRIDES_MAX_ENTRIES = 500
 PHONE_OVERRIDES_MAX_BYTES = 65536
-KIT_VERSION = 4
+KIT_VERSION = 5
 SCHEMA_VERSION = 2
 DEFAULT_AGENT_MAX_OUTPUT_BYTES = 65536
 DEFAULT_MAX_CLUSTERS = 50
@@ -1013,6 +1024,8 @@ def project_phone_overrides(
             continue
         ch, sender, tag = sanitize_key_part(rule.get("channel_id")), sanitize_key_part(rule.get("sender")), str(rule.get("tag") or "").strip()
         if not TAG_PATTERN.match(tag) or (not approve_ignore and is_protected_ignore(pkg, ch, sender, tag)):
+            continue
+        if (not ch or ch == "*") and (sender and sender != "*"):
             continue
         k = normalized_group_key(pkg, ch, sender) if (ch and ch != "*" and sender and sender != "*") else (normalized_group_key(pkg, ch, "*") if (ch and ch != "*") else normalized_group_key(pkg, "*", "*"))
         if len(k) > 256 or k.count("|") != 2:

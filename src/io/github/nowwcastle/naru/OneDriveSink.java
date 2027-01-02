@@ -139,6 +139,7 @@ public final class OneDriveSink implements StorageSink {
             db.updateAudioSinkState(id(), row);
         } catch (IOException e) {
             row.attempts++;
+            row.sessionUri = null;
             row.nextTryMs = System.currentTimeMillis() + EventRules.retryDelayMs(
                     (e instanceof DriveException) ? ((DriveException) e).status : 0,
                     row.attempts, 0L, DriveRules.OFFLINE_RETRY_MAX_MS);

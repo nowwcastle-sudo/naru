@@ -439,7 +439,7 @@ final class OnboardingWizard {
         primeDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         primeDesc.setTextColor(t.textSecondary);
         primeDesc.setLineSpacing(0f, 1.3f);
-        primeDesc.setText(L.t("Naru는 선택한 알림(및 full 버전의 SMS)을 기기 내에서 AES-256-GCM으로 암호화한 뒤 연결하신 개인 클라우드로만 보냅니다. 외부 분석 서버로 전송하지 않습니다.", "Naru reads notifications (plus SMS in Full edition), encrypts them on this device with AES-256-GCM, and uploads only to your own cloud storage."));
+        primeDesc.setText(L.t("Naru는 제외 앱을 뺀 알림(및 full 버전의 SMS)을 기기 내에서 AES-256-GCM으로 암호화한 뒤 연결하신 개인 클라우드로만 보냅니다. 개발자 서버나 외부 분석 서버로 전송하지 않습니다.", "Naru reads notifications (minus excluded apps, plus SMS in Full edition), encrypts them on this device with AES-256-GCM, and uploads only to your own cloud storage."));
         primeCard.addView(primeDesc);
 
         LinearLayout reqCard = UiKit.makeCard(c, body);
@@ -541,7 +541,7 @@ final class OnboardingWizard {
                     == PackageManager.PERMISSION_GRANTED;
             UiKit.addPermissionRow(c, optBody,
                     L.t("상태 알림 권한 (Android 13+)", "Status Notifications (Android 13+)"),
-                    postOk ? L.t("허용됨", "Granted") : L.t("선택", "Optional"),
+                    postOk ? L.t("허용됨", "Granted") : L.t("권장 (빠른 버튼)", "Recommended"),
                     postOk,
                     postOk ? L.t("확인", "Check") : L.t("요청", "Allow"),
                     new View.OnClickListener() {
@@ -572,7 +572,7 @@ final class OnboardingWizard {
         autoBlockerNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         autoBlockerNote.setTextColor(t.textMuted);
         autoBlockerNote.setLineSpacing(0f, 1.25f);
-        autoBlockerNote.setText(L.t("참고: 삼성 기기에서 APK를 다시 설치할 때 차단되면 설정 > 보안 및 개인정보 > 자동 차단기에서 일시 해제하세요.", "Note: If reinstalling the APK is blocked on Samsung One UI, pause Auto Blocker in Security and privacy."));
+        autoBlockerNote.setText(L.t("참고: 첫 설치나 재설치 시 Google Play Protect 경고 또는 삼성 자동 차단기(설정 > 보안 및 개인정보)에서 일시 허용이 필요할 수 있습니다.", "Note: On first install or update, you may need to allow the APK in Google Play Protect or pause Samsung Auto Blocker (Security and privacy)."));
         LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         abLp.topMargin = UiKit.dp(c, 4);
@@ -884,6 +884,11 @@ final class OnboardingWizard {
                 L.t("2) AI 비서 연결 안내문 (비밀키 미포함)", "2) AI Setup Prompt (no secret key)"),
                 NaruIcons.icon(c, NaruIcons.KEY, t.accent));
         promptCard.addView(SettingsTab.makePromptPreviewWell(c, t, SettingsTab.buildAiOnboardingPrompt(c), 130));
+        TextView agentNote = UiKit.makeSmallLabel(
+                c,
+                L.t("PC·맥·서버에서 클라우드 폴더와 Python을 실행할 수 있는 AI 에이전트(Codex, Gemini CLI, Cursor 등)에 붙여 넣으세요. 일반 스마트폰 웹 채팅창은 폴더를 직접 읽지 못합니다. AI가 규칙을 추가한 뒤 '지금 동기화'를 누르면 바로 폰에 반영됩니다.",
+                    "Paste into a desktop or server AI agent with cloud-folder and Python access (Codex, Gemini CLI, Cursor, local agents). Standard mobile web chats cannot read synced folders. Tap Sync Now anytime to pull new AI rules immediately."));
+        promptCard.addView(agentNote);
 
         LinearLayout pBtns = new LinearLayout(c);
         pBtns.setOrientation(LinearLayout.HORIZONTAL);

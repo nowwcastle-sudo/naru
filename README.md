@@ -4,12 +4,12 @@ English | [한국어](README.ko.md)
 
 <p align="center">
   <a href="https://nowwcastle-sudo.github.io/naru/">
-    <img src="docs/og-card.png" alt="Naru v2.2.0: On-device encrypted Android bridge for notifications, optional SMS, and recordings" width="100%">
+    <img src="docs/og-card.png" alt="Naru v2.2.1: On-device encrypted Android bridge for notifications, optional SMS, and recordings" width="100%">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/nowwcastle-sudo/naru/releases/latest"><img src="https://img.shields.io/github/v/release/nowwcastle-sudo/naru?label=release&color=006947" alt="Release v2.2.0"></a>
+  <a href="https://github.com/nowwcastle-sudo/naru/releases/latest"><img src="https://img.shields.io/github/v/release/nowwcastle-sudo/naru?label=release&color=006947" alt="Release v2.2.1"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-1d2227.svg" alt="License: MITNC-1.0"></a>
   <a href="https://nowwcastle-sudo.github.io/naru/"><img src="https://img.shields.io/badge/website-live-006947.svg" alt="Website"></a>
   <img src="https://img.shields.io/badge/third--party%20SDKs-0-006947.svg" alt="Zero third-party SDKs">
@@ -19,12 +19,12 @@ English | [한국어](README.ko.md)
 **Naru** is a lightweight, serverless Android bridge (`~273 KB`, pure Android Java, zero third-party SDKs, zero developer servers) that masks sensitive tokens on-device, encrypts your notifications, optional SMS messages, and optional call/voice recordings with `AES-256-GCM`, and writes them directly to your own **Google Drive (`Naru_Archive/`)**, **Microsoft OneDrive (personal account App Folder)**, or **HTTPS NAS / WebDAV** server so your personal AI assistant can read and organize them safely.
 
 - **Product Overview (Consumer Page)**: [nowwcastle-sudo.github.io/naru](https://nowwcastle-sudo.github.io/naru/)
-- **Download**: [GitHub Releases (`v2.2.0`)](https://github.com/nowwcastle-sudo/naru/releases/latest)
+- **Download**: [GitHub Releases (`v2.2.1`)](https://github.com/nowwcastle-sudo/naru/releases/latest)
 - **Privacy & Design**: [PRIVACY.md](PRIVACY.md) · [docs/DESIGN.md](docs/DESIGN.md)
 
 ---
 
-## What's New in `v2.2.0`
+## What's New in `v2.2.1`
 
 - **3-Step Guided First-Run Setup Wizard**: Auto-launches on fresh installs to walk through permissions, cloud storage, and AI pairing, with an auto-expanding Android 13-16 Restricted Settings helper when notification access is blocked after sideloading.
 - **Equal 1-Tap Cloud Storage**: Google Drive PKCE, Microsoft OneDrive PKCE with built-in App ID (advanced overrides collapsed), and HTTPS NAS / WebDAV with Synology, Nextcloud, and ownCloud presets plus smart URL paste.
@@ -41,16 +41,16 @@ English | [한국어](README.ko.md)
 | <img src="docs/screenshots/home_dark_en.png" width="240" alt="Naru home and live sync status screen"> | <img src="docs/screenshots/setup_dark_en.png" width="240" alt="Naru storage drawers, AES-256-GCM privacy, diagnostics, and backup screen"> | <img src="docs/screenshots/quickfix_dark_en.png" width="240" alt="Naru unclassified 11-tag quick-fix screen"> |
 | E2EE status badge, 3-column queue counters, pause/sync/test event, OneUI battery shortcut | Optional NAS/WebDAV & SAF audio drawers, default `AES-256-GCM` masking, zero-PII export/import | 48h unclassified groups, 3-level scope bar, 11 default tags + custom tag, protected-app `ignore` guard |
 
-*Captured on a factory-clean Android device with zero personal data (`v2.1.1` baseline captures; updated `v2.2.0` wizard and batch views follow with the signed release). UI switches automatically between Korean and English based on device locale.*
+*Captured on a factory-clean Android device with zero personal data (`v2.1.1` baseline captures; updated `v2.2.1` wizard and batch views follow with the signed release). UI switches automatically between Korean and English based on device locale.*
 
 ---
 
-## Choose Your APK (`v2.2.0`)
+## Choose Your APK (`v2.2.1`)
 
 | File | Permissions | Approx. Size | SHA-256 | Best For |
 | :--- | :--- | ---: | :--- | :--- |
-| **`naru-core.apk`** | Notifications only (no `RECEIVE_SMS`, no `MANAGE_EXTERNAL_STORAGE`) | `279,403 B` (`~273 KB`) | `c6067ae5dc0d961759148eeee3832df9db74e113bcaa6e12286a3a91fac0d566` | Google Play policy-compliant standard install |
-| **`naru-full.apk`** | Notifications + opt-in `RECEIVE_SMS` (no `MANAGE_EXTERNAL_STORAGE`) | `279,402 B` (`~273 KB`) | `ffae955890ff18733e0c4d339024aeee1fdfa3099169d775f332344e03d97a7e` | Direct sideload users who want raw SMS capture |
+| **`naru-core.apk`** | Notifications only (no `RECEIVE_SMS`, no `MANAGE_EXTERNAL_STORAGE`) | `279,402 B` (`~273 KB`) | `605147b0a5c7c194b453b77ba6d76bb90ad3b4632b4a4ac8ef38f1ed6131bc6d` | Google Play policy-compliant standard install |
+| **`naru-full.apk`** | Notifications + opt-in `RECEIVE_SMS` (no `MANAGE_EXTERNAL_STORAGE`) | `279,404 B` (`~273 KB`) | `7c72d627ab34380f745133ae4b86391796613c06aa38336d89276dba1347a3ff` | Direct sideload users who want raw SMS capture |
 
 - **Requirements**: Android 10+ (`minSdk 29`, `targetSdk 36`).
 - **Official Release Signing Certificate (SHA-256)**: `56798d0f4fc8083d8d5e1c12163776dd033984448d9c2d8a53b0c2fdcf217295`
@@ -79,7 +79,7 @@ This README is the single technical reference for developers and power users (co
 
 ### 1. Guided Setup Wizard (3 Steps)
 1. **Permissions**: Grant Notification Access (with an auto-expanding Android 13-16 Restricted Settings helper if sideloaded) and Battery Optimization exemption. Enable SMS relay if using `naru-full.apk`.
-2. **Connect Storage**: Link **Google Drive** (`drive.file`), personal **OneDrive** (built-in App ID, `AppFolder`), or **HTTPS NAS / WebDAV** (Synology/Nextcloud/ownCloud presets + smart URL paste). Connecting deploys `AGENTS.md`, `tools/naru_read.py`, and non-PII `_meta.json` (`kit_version: 4`).
+2. **Connect Storage**: Link **Google Drive** (`drive.file`), personal **OneDrive** (built-in App ID, `AppFolder`), or **HTTPS NAS / WebDAV** (Synology/Nextcloud/ownCloud presets + smart URL paste). Connecting deploys `AGENTS.md`, `tools/naru_read.py`, and non-PII `_meta.json` (`kit_version: 5`).
 3. **Key, AI Pairing & Welcome Ping**: Save your `naru1_…` key in your AI assistant's secret vault as `NARU_KEY`, paste the **AI Setup Prompt** once (contains no secret key), and send the welcome encrypted test ping to complete your `3/3` readiness strip.
 
 ### 2. Local Decryption & Management CLI
@@ -105,12 +105,12 @@ python3 tools/naru_read.py cluster --root ./Naru_Archive --tag unclassified --ag
 python3 tools/naru_read.py decrypt-audio --input ./Naru_Archive/2027-01/recordings/call.m4a.naru --output ./call.m4a
 ```
 
-### Archive Layout (`kit_version: 4`)
+### Archive Layout (`kit_version: 5`)
 
 ```text
 Naru_Archive/
 ├── AGENTS.md                        # Agent protocol & safety invariants
-├── _meta.json                       # Non-PII connector/kit metadata (kit_version: 4)
+├── _meta.json                       # Non-PII connector/kit metadata (kit_version: 5)
 ├── tools/naru_read.py               # Resilient decryption, clustering & rule CLI
 ├── rules/
 │   ├── ai_rules.json.naru           # Encrypted AI classification rules

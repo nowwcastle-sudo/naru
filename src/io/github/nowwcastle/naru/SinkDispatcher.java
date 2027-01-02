@@ -486,57 +486,66 @@ public final class SinkDispatcher {
         }
         OutboxStore db = OutboxStore.get(c);
         SafAudioCollector.ScanResult scanResult = SafAudioCollector.scan(c);
-        try {
-            while (DRIVE_SINK.isEnabled(c) && isAudioReady(c)) {
-                OutboxStore.AudioUploadRow next = db.nextAudioUpload(System.currentTimeMillis());
-                if (next == null) {
-                    break;
+        Exception lastErr = null;
+        if (DRIVE_SINK.isEnabled(c) && isAudioReady(c)) {
+            try {
+                while (DRIVE_SINK.isEnabled(c) && isAudioReady(c)) {
+                    OutboxStore.AudioUploadRow next = db.nextAudioUpload(System.currentTimeMillis());
+                    if (next == null) break;
+                    DRIVE_SINK.uploadNextAudio(c, db);
                 }
-                DRIVE_SINK.uploadNextAudio(c, db);
+            } catch (Exception e) {
+                lastErr = e;
             }
-            while (ONEDRIVE_SINK.isEnabled(c) && isAudioReady(c)) {
-                OutboxStore.AudioUploadRow next = db.nextAudioForSink(ONEDRIVE_SINK.id(), System.currentTimeMillis());
-                if (next == null) {
-                    break;
+        }
+        if (ONEDRIVE_SINK.isEnabled(c) && isAudioReady(c)) {
+            try {
+                while (ONEDRIVE_SINK.isEnabled(c) && isAudioReady(c)) {
+                    OutboxStore.AudioUploadRow next = db.nextAudioForSink(ONEDRIVE_SINK.id(), System.currentTimeMillis());
+                    if (next == null) break;
+                    ONEDRIVE_SINK.uploadNextAudio(c, db);
                 }
-                ONEDRIVE_SINK.uploadNextAudio(c, db);
+            } catch (Exception e) {
+                lastErr = e;
             }
-            while (WEBDAV_SINK.isEnabled(c) && isAudioReady(c)) {
-                OutboxStore.AudioUploadRow next = db.nextAudioForSink(WEBDAV_SINK.id(), System.currentTimeMillis());
-                if (next == null) {
-                    break;
+        }
+        if (WEBDAV_SINK.isEnabled(c) && isAudioReady(c)) {
+            try {
+                while (WEBDAV_SINK.isEnabled(c) && isAudioReady(c)) {
+                    OutboxStore.AudioUploadRow next = db.nextAudioForSink(WEBDAV_SINK.id(), System.currentTimeMillis());
+                    if (next == null) break;
+                    WEBDAV_SINK.uploadNextAudio(c, db);
                 }
-                WEBDAV_SINK.uploadNextAudio(c, db);
+            } catch (Exception e) {
+                lastErr = e;
             }
-            if (!isAudioReady(c)) {
-                cancelAlarm(c, DRIVE_AUDIO_LANE);
-                return;
-            }
-            synchronized (DRIVE_AUDIO_LANE.lock) {
-                DRIVE_AUDIO_LANE.attempts = 0;
-                DRIVE_AUDIO_LANE.notBeforeMs = 0L;
-            }
-            long now = System.currentTimeMillis();
-            long nextWake = now + AUDIO_POLL_INTERVAL_MS;
-            if (scanResult.nextStableAtMs > now && scanResult.nextStableAtMs < nextWake) {
-                nextWake = scanResult.nextStableAtMs;
-            }
+        }
+        if (!isAudioReady(c)) {
+            cancelAlarm(c, DRIVE_AUDIO_LANE);
+            return;
+        }
+        if (lastErr != null) {
+            int status = (lastErr instanceof DriveException) ? ((DriveException) lastErr).status : 0;
+            long ra = (lastErr instanceof DriveException) ? ((DriveException) lastErr).retryAfterMs : 0L;
+            scheduleBackoff(c, DRIVE_AUDIO_LANE, status, ra);
+            return;
+        }
+        synchronized (DRIVE_AUDIO_LANE.lock) {
+            DRIVE_AUDIO_LANE.attempts = 0;
+            DRIVE_AUDIO_LANE.notBeforeMs = 0L;
+        }
+        long now = System.currentTimeMillis();
+        long nextWake = now + AUDIO_POLL_INTERVAL_MS;
+        if (scanResult.nextStableAtMs > now && scanResult.nextStableAtMs < nextWake) {
+            nextWake = scanResult.nextStableAtMs;
+        }
+        if (DRIVE_SINK.isEnabled(c)) {
             long nextPending = db.nextPendingAudioTimeMs();
             if (nextPending > 0L) {
-                if (nextPending <= now) {
-                    nextWake = now + 1_000L;
-                } else if (nextPending < nextWake) {
-                    nextWake = nextPending;
-                }
+                nextWake = nextPending <= now ? Math.min(nextWake, now + 30_000L) : Math.min(nextWake, nextPending);
             }
-            setAlarm(c, DRIVE_AUDIO_LANE, nextWake);
-        } catch (DriveException e) {
-            scheduleBackoff(c, DRIVE_AUDIO_LANE, e.status, e.retryAfterMs);
-        } catch (IOException e) {
-            scheduleBackoff(c, DRIVE_AUDIO_LANE, 0, 0L);
-        } catch (Exception e) {
-            scheduleBackoff(c, DRIVE_AUDIO_LANE, 0, 0L);
         }
+        setAlarm(c, DRIVE_AUDIO_LANE, nextWake);
     }
 
     private static void drainWebhook(Context c) {
@@ -629,13 +638,13 @@ public final class SinkDispatcher {
 
     public static List<String> protectedSinkIds(Context c) {
         List<String> ids = new ArrayList<String>();
-        if (Config.isDriveConnected(c) || (!Config.isOneDriveConnected(c) && !Config.webdavActive(c) && !Config.webhookEnabled(c))) {
+        if (Config.isDriveConnected(c) || (!Config.isOneDriveConnected(c) && !(Config.webdavEnabled(c) && !Config.webdavUrl(c).isEmpty()) && !Config.webhookEnabled(c))) {
             ids.add(OutboxStore.SINK_GDRIVE);
         }
         if (Config.isOneDriveConnected(c)) {
             ids.add(OutboxStore.SINK_ONEDRIVE);
         }
-        if (Config.webdavActive(c)) {
+        if (Config.webdavEnabled(c) && !Config.webdavUrl(c).isEmpty()) {
             ids.add(OutboxStore.SINK_WEBDAV);
         }
         if (Config.webhookEnabled(c)) {

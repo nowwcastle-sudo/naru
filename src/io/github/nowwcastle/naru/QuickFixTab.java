@@ -1205,8 +1205,8 @@ final class QuickFixTab {
             actionRow.setOrientation(LinearLayout.VERTICAL);
             actionRow.setGravity(Gravity.NO_GRAVITY);
             TextView aiHint = new TextView(c);
-            aiHint.setText(L.t("Drive AI 규칙 (phone_overrides.json.naru 동기화)",
-                    "Cloud AI rule (synced via phone_overrides.json.naru)"));
+            aiHint.setText(L.t("클라우드 AI 규칙 (자동 동기화됨)",
+                    "Cloud AI rule (auto-synced)"));
             aiHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             aiHint.setTextColor(t.textMuted);
             actionRow.addView(aiHint);

@@ -2,207 +2,466 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Privacy Policy — Naru (나루)</title>
-  <meta name="description" content="Privacy Policy for Naru (io.github.nowwcastle.naru) in Korean and English.">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>개인정보처리방침 : Naru (나루)</title>
+  <meta name="description" content="Naru (io.github.nowwcastle.naru) 개인정보처리방침 (한국어 및 English). 개발자 서버 없음, drive.file 최소 권한, AES-256-GCM 암호화.">
+  <link rel="canonical" href="https://nowwcastle-sudo.github.io/naru/privacy.html">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+  <meta name="theme-color" content="#121416" id="meta-theme-color">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Privacy Policy : Naru (나루)">
+  <meta property="og:description" content="Zero developer server privacy policy for Naru (io.github.nowwcastle.naru) in Korean and English.">
+  <meta property="og:url" content="https://nowwcastle-sudo.github.io/naru/privacy.html">
+  <meta property="og:image" content="https://nowwcastle-sudo.github.io/naru/og-card.png">
+  <script>
+    (function () {
+      var root = document.documentElement;
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var qLang = params.get("lang");
+        var storedLang = localStorage.getItem("naru-lang");
+        var navLang = (navigator.language || "en").toLowerCase().startsWith("ko") ? "ko" : "en";
+        var view = (qLang === "ko" || qLang === "en" || qLang === "both") ? qLang : ((storedLang === "ko" || storedLang === "en") ? storedLang : navLang);
+        root.dataset.view = view;
+        root.lang = view === "en" ? "en" : "ko";
+
+        var storedTheme = localStorage.getItem("naru-theme");
+        var effectiveDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (storedTheme === "dark" || storedTheme === "light") {
+          root.dataset.theme = storedTheme;
+          effectiveDark = storedTheme === "dark";
+        }
+        var meta = document.getElementById("meta-theme-color");
+        if (meta) meta.setAttribute("content", effectiveDark ? "#121416" : "#f5f6f8");
+      } catch (e) {
+        root.dataset.view = "both";
+        root.lang = "ko";
+      }
+    })();
+  </script>
   <style>
-    :root {
-      color-scheme: dark light;
+    :root,
+    :root[data-theme="light"] {
+      color-scheme: light;
       --bg: #f5f6f8;
       --well: #eceef1;
       --tray: #e5e7eb;
       --card: #ffffff;
+      --surface-high: #f9fafb;
       --stroke: #d5dad7;
       --stroke-strong: #9ba8a0;
       --text: #16181a;
-      --muted: #546058;
       --secondary: #3d4a42;
+      --muted: #546058;
       --accent: #006947;
+      --on-accent: #ffffff;
       --accent-soft: #dcefe6;
+      --header-bg: rgba(245, 246, 248, 0.94);
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --r-outer: 12px;
+      --r-inner: 7px;
+      --r-well: 6px;
+      --r-key: 4px;
+      --header-h: 68px;
     }
     @media (prefers-color-scheme: dark) {
-      :root {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
         --bg: #121416;
         --well: #0c0e10;
         --tray: #1a1c1e;
         --card: #1e2022;
+        --surface-high: #282a2c;
         --stroke: #2b332f;
         --stroke-strong: #44544c;
         --text: #e8eaed;
-        --muted: #92a098;
         --secondary: #bccac0;
+        --muted: #92a098;
         --accent: #63dca6;
+        --on-accent: #003824;
         --accent-soft: #142c23;
+        --header-bg: rgba(18, 20, 22, 0.94);
       }
     }
-    * { box-sizing: border-box; }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #121416;
+      --well: #0c0e10;
+      --tray: #1a1c1e;
+      --card: #1e2022;
+      --surface-high: #282a2c;
+      --stroke: #2b332f;
+      --stroke-strong: #44544c;
+      --text: #e8eaed;
+      --secondary: #bccac0;
+      --muted: #92a098;
+      --accent: #63dca6;
+      --on-accent: #003824;
+      --accent-soft: #142c23;
+      --header-bg: rgba(18, 20, 22, 0.94);
+    }
+
+    html[data-view="ko"] .lang-en-block { display: none; }
+    html[data-view="en"] .lang-ko-block { display: none; }
+    html[data-view="ko"] [data-en],
+    html[data-view="ko"] [data-both] { display: none !important; }
+    html[data-view="en"] [data-ko],
+    html[data-view="en"] [data-both] { display: none !important; }
+    html[data-view="both"] [data-ko],
+    html[data-view="both"] [data-en] { display: none !important; }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: calc(var(--header-h) + 20px);
+      overflow-x: clip;
+    }
     body {
       margin: 0;
       min-height: 100dvh;
-      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
-      background: var(--bg);
+      overflow-x: clip;
+      background-color: var(--bg);
       color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", system-ui, sans-serif;
+      font-size: 1rem;
       line-height: 1.7;
       -webkit-font-smoothing: antialiased;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
     }
     .mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-variant-numeric: tabular-nums;
     }
-    .wrap {
-      max-width: 840px;
-      margin: 0 auto;
-      padding: 28px 20px 64px;
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
-    .nav-island {
+    :focus:not(:focus-visible) {
+      outline: 2px solid transparent;
+    }
+    .skip-link {
+      position: fixed;
+      top: -120px;
+      left: 16px;
+      z-index: 50;
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: var(--r-key);
+      background-color: var(--accent);
+      color: var(--on-accent);
+      font-weight: 700;
+      font-size: 0.9375rem;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    .skip-link:focus { top: 16px; }
+
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background-color: var(--header-bg);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--stroke);
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      .site-header {
+        background-color: var(--bg);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+      }
+    }
+    .header-inner {
+      max-width: 960px;
+      margin-inline: auto;
+      min-height: var(--header-h);
+      padding: 8px 24px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 8px 14px;
-      border-radius: 999px;
-      background: var(--tray);
-      border: 1px solid var(--stroke);
-      margin-bottom: 32px;
+      gap: 12px;
+      flex-wrap: wrap;
     }
-    .nav-island a {
+    .brand-back {
       display: inline-flex;
       align-items: center;
+      gap: 10px;
       min-height: 44px;
-      gap: 8px;
-      padding: 0 6px;
       text-decoration: none;
       color: var(--text);
-      font-size: 13.5px;
       font-weight: 700;
+      font-size: 1.0625rem;
+      white-space: nowrap;
     }
-    .badge {
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.06em;
-      padding: 3px 9px;
-      border-radius: 999px;
-      background: var(--accent-soft);
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--r-key);
+      background-color: var(--well);
       border: 1px solid var(--stroke-strong);
+      display: grid;
+      place-items: center;
       color: var(--accent);
     }
+    .home-chip {
+      font-size: 0.875rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: var(--r-key);
+      background-color: var(--well);
+      border: 1px solid var(--stroke);
+      color: var(--secondary);
+    }
+    .header-utils {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .segmented {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: var(--r-well);
+      background-color: var(--tray);
+      border: 1px solid var(--stroke);
+      gap: 2px;
+    }
+    .seg-btn {
+      position: relative;
+      appearance: none;
+      border: 1px solid transparent;
+      background-color: transparent;
+      color: var(--secondary);
+      min-height: 38px;
+      min-width: 44px;
+      padding: 6px 10px;
+      border-radius: var(--r-key);
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 700;
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      touch-action: manipulation;
+    }
+    .seg-btn::after {
+      content: "";
+      position: absolute;
+      inset-block: -4px;
+      inset-inline: 0;
+    }
+    .seg-btn[aria-pressed="true"] {
+      background-color: var(--card);
+      color: var(--accent);
+      border-color: var(--stroke-strong);
+    }
+    .theme-btn {
+      appearance: none;
+      border: 1px solid var(--stroke);
+      background-color: var(--card);
+      color: var(--text);
+      min-height: 44px;
+      padding: 0 12px;
+      border-radius: var(--r-key);
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      touch-action: manipulation;
+    }
+
+    main {
+      max-width: 960px;
+      margin-inline: auto;
+      padding: 40px 24px 64px;
+    }
     h1 {
-      font-size: clamp(1.7rem, 3.6vw, 2.25rem);
+      margin: 0 0 10px;
+      font-size: clamp(1.75rem, 2.8vw + 0.8rem, 2.5rem);
+      line-height: 1.18;
       letter-spacing: -0.025em;
-      margin: 0 0 8px;
     }
     .meta {
+      margin: 0 0 28px;
       color: var(--muted);
-      font-size: 13.5px;
-      margin-bottom: 24px;
+      font-size: 0.9375rem;
     }
     .bezel {
-      background: var(--tray);
+      background-color: var(--tray);
       border: 1px solid var(--stroke);
-      border-radius: 22px;
-      padding: 5px;
-      margin-bottom: 18px;
+      border-radius: var(--r-outer);
+      padding: 6px;
+      margin-bottom: 20px;
     }
     .bezel-core {
-      background: var(--card);
-      border: 1px solid var(--stroke);
-      border-radius: 17px;
-      padding: 24px 26px;
+      background-color: var(--card);
+      border: 1px solid var(--stroke-strong);
+      border-radius: var(--r-inner);
+      padding: 28px;
     }
     h2 {
-      font-size: 1.18rem;
-      margin: 0 0 12px;
-      padding-bottom: 10px;
+      margin: 0 0 16px;
+      padding-bottom: 12px;
       border-bottom: 1px solid var(--stroke);
+      font-size: 1.25rem;
       letter-spacing: -0.015em;
     }
     h3 {
-      font-size: 0.98rem;
-      margin: 18px 0 6px;
+      margin: 22px 0 8px;
+      font-size: 1.0625rem;
       color: var(--text);
     }
     p, li {
-      font-size: 14.5px;
+      font-size: 1rem;
       color: var(--secondary);
+      max-width: 72ch;
     }
     strong { color: var(--text); }
-    ul { margin: 6px 0 10px; padding-left: 20px; }
+    ul {
+      margin: 8px 0 12px;
+      padding-left: 20px;
+      display: grid;
+      gap: 6px;
+    }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.88em;
-      color: var(--accent);
-      background: var(--well);
+      font-size: 0.9375rem;
+      color: var(--text);
+      background-color: var(--well);
       border: 1px solid var(--stroke);
-      padding: 1px 5px;
-      border-radius: 6px;
+      padding: 1px 6px;
+      border-radius: var(--r-key);
     }
-    a { color: var(--accent); }
-    footer a {
+    a {
+      color: var(--accent);
+      text-underline-offset: 3px;
+    }
+    footer {
+      max-width: 960px;
+      margin-inline: auto;
+      padding: 0 24px 56px;
+    }
+    .footer-inner {
+      padding-top: 20px;
+      border-top: 1px solid var(--stroke);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 0.9375rem;
+    }
+    .footer-inner a {
       display: inline-flex;
       align-items: center;
       min-height: 44px;
+      text-decoration: none;
+      font-weight: 600;
     }
-    footer {
-      margin-top: 28px;
-      padding-top: 16px;
-      border-top: 1px solid var(--stroke);
-      font-size: 13px;
-      color: var(--muted);
-      display: flex;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 10px;
-    }
+    .footer-inner a:hover { text-decoration: underline; }
+
     @media (max-width: 640px) {
-      .wrap { padding: 18px 16px 52px; }
-      .bezel-core { padding: 18px 18px; }
+      .header-inner { padding: 8px 16px; }
+      main { padding: 28px 16px 48px; }
+      footer { padding: 0 16px 44px; }
+      .bezel-core { padding: 20px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        animation: none !important;
+        transition: none !important;
+      }
     }
   </style>
 </head>
 <body>
-  <main class="wrap">
-    <nav class="nav-island" aria-label="Primary">
-      <a href="index.html">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/>
-        </svg>
-        <span>Naru Home</span>
+  <a class="skip-link" href="#main-content">
+    <span data-ko>본문으로 건너뛰기</span>
+    <span data-en>Skip to content</span>
+    <span data-both>본문으로 건너뛰기 / Skip to content</span>
+  </a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand-back" href="index.html" id="back-home-link">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 7l5.5 5L5 17"/><path d="M12.5 17H19"/><circle cx="18" cy="7.5" r="1.5" fill="currentColor" stroke="none"/>
+          </svg>
+        </span>
+        <span>Naru</span>
+        <span class="home-chip">
+          <span data-ko>홈으로</span>
+          <span data-en>Home</span>
+          <span data-both>홈 / Home</span>
+        </span>
       </a>
-      <span class="badge mono">PRIVACY</span>
-    </nav>
 
-    <h1>Privacy Policy / 개인정보처리방침</h1>
-    <div class="meta mono">App: Naru (io.github.nowwcastle.naru) · Effective date: 2027-01-02</div>
+      <div class="header-utils">
+        <div class="segmented" id="privacy-lang-group" role="group" aria-label="언어 보기 선택">
+          <button type="button" class="seg-btn" data-view-btn="ko" aria-pressed="true" lang="ko">한국어</button>
+          <button type="button" class="seg-btn" data-view-btn="en" aria-pressed="false" lang="en">EN</button>
+          <button type="button" class="seg-btn" data-view-btn="both" aria-pressed="false">KO/EN</button>
+        </div>
+        <button type="button" class="theme-btn" id="theme-toggle" aria-pressed="false">
+          <span data-ko id="theme-label-ko">테마: 야간</span>
+          <span data-en id="theme-label-en">Theme: Dark</span>
+          <span data-both id="theme-label-both">테마: 야간 / Dark</span>
+        </button>
+      </div>
+    </div>
+  </header>
 
-    <section class="bezel" lang="ko">
+  <main id="main-content">
+    <h1>
+      <span data-ko>개인정보처리방침</span>
+      <span data-en>Privacy Policy</span>
+      <span data-both>개인정보처리방침 / Privacy Policy</span>
+    </h1>
+    <p class="meta mono">
+      <span data-ko>앱: Naru (io.github.nowwcastle.naru) | 시행일: 2027년 1월 2일</span>
+      <span data-en>App: Naru (io.github.nowwcastle.naru) | Effective date: 2027-01-02</span>
+      <span data-both>Naru (io.github.nowwcastle.naru) | 시행일 / Effective: 2027-01-02</span>
+    </p>
+
+    <section class="bezel lang-ko-block" lang="ko" aria-labelledby="ko-policy-heading">
       <div class="bezel-core">
-        <h2>한국어 (Korean)</h2>
+        <h2 id="ko-policy-heading">한국어 (Korean)</h2>
 
         <h3>1. 개발자 서버 없음 (Zero Developer Server)</h3>
-        <p>나루(Naru)는 개발자가 운영하는 별도 서버, 데이터베이스, 수집 API를 두지 않습니다. 수집되는 데이터는 기기 내부 비공개 저장소(<code>MODE_PRIVATE</code>)에 임시 보관된 뒤, <strong>사용자가 직접 연결한 본인의 Google Drive(<code>Naru_Archive/</code>), Microsoft OneDrive(앱 폴더), HTTPS NAS/WebDAV 서버</strong> 또는 사용자가 직접 입력한 웹훅 URL로만 전송됩니다.</p>
+        <p>나루(Naru)는 개발자가 운영하는 별도 서버, 데이터베이스, 수집 API를 두지 않습니다. 수집되는 데이터는 기기 내부 비공개 저장소(<code>MODE_PRIVATE</code>)에 임시 보관한 뒤 <strong>사용자가 직접 연결한 본인의 Google Drive(<code>Naru_Archive/</code>), Microsoft OneDrive(앱 폴더), HTTPS NAS/WebDAV 서버</strong> 또는 사용자가 직접 입력한 웹훅 URL로만 전송합니다.</p>
 
-        <h3>2. 수집·처리하는 데이터</h3>
+        <h3>2. 수집 및 처리하는 데이터</h3>
         <ul>
-          <li><strong>앱 알림 (<code>NotificationListenerService</code>)</strong>: 제외 앱을 제외한 알림 제목, 본문, 발신자, 채널 ID, 시각.</li>
-          <li><strong>SMS (<code>RECEIVE_SMS</code>, <code>full</code> 배포판 전용 선택 기능)</strong>: 사용자가 명시적으로 켠 경우 수신 문자 발신자·본문·시각. Google Play용 <code>core</code> 배포판에는 <code>RECEIVE_SMS</code> 권한이 없습니다.</li>
+          <li><strong>앱 알림 (<code>NotificationListenerService</code>)</strong>: 사용자가 허용한 앱의 알림 제목, 본문, 발신자, 채널 ID, 시각(제외 앱 필터 및 <code>ignore</code> 규칙 적용 가능).</li>
+          <li><strong>SMS (<code>RECEIVE_SMS</code>, <code>full</code> 배포판 전용 선택 기능)</strong>: 사용자가 명시적으로 켠 경우 수신 문자의 발신자, 본문, 시각. Google Play용 <code>core</code> 배포판에는 <code>RECEIVE_SMS</code> 권한이 없습니다.</li>
           <li><strong>오디오 녹음 파일 (SAF, 기본 OFF)</strong>: 사용자가 <code>ACTION_OPEN_DOCUMENT_TREE</code>로 직접 지정한 폴더 내 신규 파일만 단방향 업로드합니다. <code>MANAGE_EXTERNAL_STORAGE</code>를 사용하지 않습니다.</li>
-          <li><strong>클라우드 계정 정보</strong>: 연결 계정 표시를 위해 기기 내에만 저장합니다. OAuth 토큰·WebDAV 인증값은 설정 내보내기에서 제외됩니다.</li>
+          <li><strong>클라우드 계정 정보</strong>: 연결 상태 표시를 위해 기기 내에만 저장합니다. OAuth 토큰과 WebDAV 인증값은 외부 전송과 설정 내보내기에서 제외됩니다.</li>
         </ul>
 
         <h3>3. Google API 권한 (<code>drive.file</code>) 사용 및 제한적 사용</h3>
-        <p>나루는 비민감 최소 권한 스코프인 <code>https://www.googleapis.com/auth/drive.file</code>만 사용합니다. 나루가 직접 생성한 <code>Naru_Archive/</code> 폴더 및 그 안의 파일에만 접근하며, 다른 Google Drive 파일에는 접근하지 않습니다.</p>
-        <p>Google API로 획득한 정보의 사용·전송은 제한적 사용(Limited Use) 요구사항을 포함한 <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer">Google API Services User Data Policy</a>를 준수합니다.</p>
+        <p>나루는 OAuth 2.0 PKCE(<code>S256</code>)로 비민감 최소 권한 스코프인 <code>https://www.googleapis.com/auth/drive.file</code>만 사용합니다. 나루가 직접 생성한 <code>Naru_Archive/</code> 폴더 및 그 안의 파일에만 접근하며 다른 Google Drive 파일에는 접근하지 않습니다.</p>
+        <p>Google API로 획득한 정보의 사용 및 전송은 제한적 사용(Limited Use) 요구사항을 포함한 <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer">Google API Services User Data Policy</a>를 준수합니다.</p>
 
         <h3>3-1. Microsoft OneDrive (<code>Files.ReadWrite.AppFolder</code>) 및 NAS/WebDAV</h3>
-        <p>OneDrive(선택)는 OAuth 2.0 PKCE(<code>S256</code>)로 최소 권한인 <code>Files.ReadWrite.AppFolder</code>(<code>offline_access</code>, <code>User.Read</code> 포함)만 요청해 전용 앱 폴더에만 접근합니다. NAS/WebDAV(선택)는 사용자가 입력한 <strong>HTTPS</strong> 주소로만 통신합니다.</p>
+        <p>OneDrive(선택)는 OAuth 2.0 PKCE(<code>S256</code>)로 최소 권한인 <code>Files.ReadWrite.AppFolder</code>(<code>offline_access</code>, <code>User.Read</code> 포함)만 요청해 전용 앱 폴더에만 접근합니다. NAS/WebDAV(선택)는 사용자가 입력한 <strong>HTTPS</strong> 주소로만 통신하며 암호화되지 않은 HTTP 통신과 리디렉션 우회를 차단합니다.</p>
 
         <h3>4. 암호화 및 마스킹</h3>
         <ul>
-          <li><strong>기본값 암호화 ON</strong>: 일일 JSONL 로그와 녹음 파일(<code>.m4a.naru</code>)은 기기에서 생성한 <code>NARU_KEY</code>로 AES-256-GCM 암호화 후 업로드됩니다.</li>
+          <li><strong>기본값 암호화 ON</strong>: 일일 JSONL 로그와 64 KB 청크 녹음 파일(<code>.m4a.naru</code>)은 기기에서 생성한 <code>NARU_KEY</code>로 AES-256-GCM 암호화 후 업로드합니다.</li>
           <li><strong>평문 모드 / 웹훅(선택 사항)</strong>: 사용자가 명시적으로 켜면 기기 내 마스킹(OTP, 카드번호, 계좌번호, 주민등록번호)이 강제 적용됩니다.</li>
           <li>개발자는 사용자의 <code>NARU_KEY</code>를 알 수 없으며 보관하지 않습니다.</li>
         </ul>
 
-        <h3>5. 제3자 분석·광고 SDK 없음</h3>
+        <h3>5. 제3자 분석 및 광고 SDK 없음</h3>
         <p>순수 Android Java와 표준 SDK만 사용하며 광고, 분석, 크래시 리포팅 SDK를 포함하지 않습니다.</p>
 
         <h3>6. 권한 철회 및 데이터 삭제</h3>
@@ -212,36 +471,37 @@
           <li>Google Drive의 <code>Naru_Archive/</code> 폴더 삭제 또는 앱 제거 시 모든 관련 데이터가 삭제됩니다.</li>
         </ul>
 
-        <h3>7. 문의</h3>
-        <p>개인정보·보안 문의: <a href="https://github.com/nowwcastle-sudo/naru/issues" rel="noopener noreferrer">https://github.com/nowwcastle-sudo/naru/issues</a></p>
+        <h3>7. 소스 코드 및 문의</h3>
+        <p>소스 코드 (MITNC-1.0 / <code>LicenseRef-MITNC-1.0</code>): <a href="https://github.com/nowwcastle-sudo/naru" rel="noopener noreferrer">https://github.com/nowwcastle-sudo/naru</a><br>
+        개인정보 및 보안 문의: <a href="https://github.com/nowwcastle-sudo/naru/issues" rel="noopener noreferrer">https://github.com/nowwcastle-sudo/naru/issues</a></p>
       </div>
     </section>
 
-    <section class="bezel" lang="en">
+    <section class="bezel lang-en-block" lang="en" aria-labelledby="en-policy-heading">
       <div class="bezel-core">
-        <h2>English</h2>
+        <h2 id="en-policy-heading">English</h2>
 
         <h3>1. No Developer Server</h3>
         <p>Naru (<code>io.github.nowwcastle.naru</code>) runs no developer-operated servers, databases, or telemetry APIs. Captured data stays in app-private storage (<code>MODE_PRIVATE</code>) until uploaded directly to <strong>your own Google Drive (<code>Naru_Archive/</code>), Microsoft OneDrive (App Folder), HTTPS NAS/WebDAV server</strong>, or an optional webhook URL you configure.</p>
 
         <h3>2. Data Processed</h3>
         <ul>
-          <li><strong>App Notifications (<code>NotificationListenerService</code>)</strong>: Title, body, sender, channel ID, and timestamp from non-excluded apps.</li>
-          <li><strong>SMS (<code>RECEIVE_SMS</code>, opt-in in <code>full</code> variant only)</strong>: Sender, body, and timestamp when enabled. The Play-compliant <code>core</code> variant does not declare <code>RECEIVE_SMS</code>.</li>
+          <li><strong>App Notifications (<code>NotificationListenerService</code>)</strong>: Title, body, sender, channel ID, and timestamp from non-excluded apps (supports excluded-app filters and <code>ignore</code> rules).</li>
+          <li><strong>SMS (<code>RECEIVE_SMS</code>, opt-in in <code>full</code> variant only)</strong>: Sender, body, and timestamp when explicitly enabled. The Play-compliant <code>core</code> variant does not declare <code>RECEIVE_SMS</code>.</li>
           <li><strong>Audio Recordings (SAF, default OFF)</strong>: Newly created files inside a folder explicitly chosen via <code>ACTION_OPEN_DOCUMENT_TREE</code>. No <code>MANAGE_EXTERNAL_STORAGE</code> permission is used.</li>
           <li><strong>Cloud Account Info</strong>: Stored locally only to display the connected account. OAuth tokens and WebDAV credentials are excluded from settings exports.</li>
         </ul>
 
         <h3>3. Google API Scope (<code>drive.file</code>) &amp; Limited Use</h3>
         <p>Naru requests only the single non-sensitive scope <code>https://www.googleapis.com/auth/drive.file</code> via OAuth 2.0 PKCE (<code>S256</code>). It can access only the <code>Naru_Archive/</code> folder and files it creates itself.</p>
-        <p>Naru's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+        <p>Naru’s use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 
         <h3>3-1. Microsoft OneDrive (<code>Files.ReadWrite.AppFolder</code>) &amp; NAS/WebDAV</h3>
-        <p>Optional OneDrive sync uses OAuth 2.0 PKCE (<code>S256</code>) with minimal scope <code>Files.ReadWrite.AppFolder</code> (<code>offline_access</code>, <code>User.Read</code>), restricted to Naru's App Folder. Optional NAS/WebDAV connects strictly over <strong>HTTPS</strong> to your own server URL.</p>
+        <p>Optional OneDrive sync uses OAuth 2.0 PKCE (<code>S256</code>) with minimal scope <code>Files.ReadWrite.AppFolder</code> (<code>offline_access</code>, <code>User.Read</code>), restricted to Naru’s App Folder. Optional NAS/WebDAV connects strictly over <strong>HTTPS</strong> to your own server URL and refuses cleartext HTTP and cross-host redirects.</p>
 
         <h3>4. Encryption &amp; Masking</h3>
         <ul>
-          <li><strong>Encrypted by Default</strong>: Daily JSONL logs and 64KB-chunked audio blobs (<code>.m4a.naru</code>) are encrypted on-device with AES-256-GCM using your user-owned <code>NARU_KEY</code>.</li>
+          <li><strong>Encrypted by Default</strong>: Daily JSONL logs and 64 KB-chunked audio blobs (<code>.m4a.naru</code>) are encrypted on-device with AES-256-GCM using your user-owned <code>NARU_KEY</code>.</li>
           <li><strong>Optional Plaintext / Webhook Mode</strong>: Forces on-device masking for OTPs, card numbers, bank accounts, and Korean RRNs.</li>
           <li>The developer never receives or stores your <code>NARU_KEY</code>.</li>
         </ul>
@@ -261,11 +521,89 @@
         Privacy &amp; security issues: <a href="https://github.com/nowwcastle-sudo/naru/issues" rel="noopener noreferrer">https://github.com/nowwcastle-sudo/naru/issues</a></p>
       </div>
     </section>
-
-    <footer>
-      <a href="index.html">Back to Naru Home</a>
-      <span class="mono">MITNC-1.0</span>
-    </footer>
   </main>
+
+  <footer>
+    <div class="footer-inner">
+      <a href="index.html" id="footer-home-link">
+        <span data-ko>Naru 홈으로 돌아가기</span>
+        <span data-en>Back to Naru Home</span>
+        <span data-both>Naru 홈 / Back to Home</span>
+      </a>
+      <span class="mono">MITNC-1.0 | io.github.nowwcastle.naru</span>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      "use strict";
+      var root = document.documentElement;
+      function effectiveTheme() {
+        if (root.dataset.theme === "dark" || root.dataset.theme === "light") return root.dataset.theme;
+        return (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+      }
+      function syncTheme() {
+        var eff = effectiveTheme();
+        var meta = document.getElementById("meta-theme-color");
+        if (meta) meta.setAttribute("content", eff === "dark" ? "#121416" : "#f5f6f8");
+        var btn = document.getElementById("theme-toggle");
+        if (btn) btn.setAttribute("aria-pressed", eff === "dark" ? "true" : "false");
+        var ko = document.getElementById("theme-label-ko");
+        var en = document.getElementById("theme-label-en");
+        var both = document.getElementById("theme-label-both");
+        if (ko) ko.textContent = eff === "dark" ? "테마: 야간" : "테마: 주간";
+        if (en) en.textContent = eff === "dark" ? "Theme: Dark" : "Theme: Light";
+        if (both) both.textContent = eff === "dark" ? "테마: 야간 / Dark" : "테마: 주간 / Light";
+      }
+      function applyView(view) {
+        var v = (view === "ko" || view === "en" || view === "both") ? view : "both";
+        root.dataset.view = v;
+        root.lang = v === "en" ? "en" : "ko";
+        document.title = v === "en" ? "Privacy Policy : Naru" : (v === "ko" ? "개인정보처리방침 : Naru (나루)" : "개인정보처리방침 / Privacy Policy : Naru");
+        var lg = document.getElementById("privacy-lang-group");
+        if (lg) lg.setAttribute("aria-label", v === "en" ? "Language view" : "언어 보기 선택");
+        if (v === "ko" || v === "en") {
+          try { localStorage.setItem("naru-lang", v); } catch (e) {}
+        }
+        document.querySelectorAll("[data-view-btn]").forEach(function (b) {
+          b.setAttribute("aria-pressed", b.getAttribute("data-view-btn") === v ? "true" : "false");
+        });
+        var backHref = v === "en" ? "index.html?lang=en" : (v === "ko" ? "index.html?lang=ko" : "index.html");
+        ["back-home-link", "footer-home-link"].forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el) el.setAttribute("href", backHref);
+        });
+      }
+      document.querySelectorAll("[data-view-btn]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var next = btn.getAttribute("data-view-btn");
+          applyView(next);
+          if (history.replaceState) {
+            var u = new URL(window.location.href);
+            u.searchParams.set("lang", next);
+            history.replaceState(null, "", u.pathname + u.search + u.hash);
+          }
+        });
+      });
+      var themeBtn = document.getElementById("theme-toggle");
+      if (themeBtn) {
+        themeBtn.addEventListener("click", function () {
+          var next = effectiveTheme() === "dark" ? "light" : "dark";
+          root.dataset.theme = next;
+          try { localStorage.setItem("naru-theme", next); } catch (e) {}
+          syncTheme();
+        });
+      }
+      if (window.matchMedia) {
+        var mq = window.matchMedia("(prefers-color-scheme: dark)");
+        if (mq.addEventListener) mq.addEventListener("change", syncTheme);
+      }
+      if ("MutationObserver" in window) {
+        new MutationObserver(syncTheme).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+      }
+      applyView(root.dataset.view || "ko");
+      syncTheme();
+    })();
+  </script>
 </body>
 </html>

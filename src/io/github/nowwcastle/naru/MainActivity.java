@@ -643,7 +643,7 @@ public final class MainActivity extends Activity
                         "Naru Test",
                         "Naru",
                         "Webhook Test",
-                        "Naru v2.0 webhook connectivity test (OTP 123456 masked)",
+                        "Naru v2.1 webhook connectivity test (OTP 123456 masked)",
                         "system");
                 try {
                     WebhookClient.sendBatch(url, preset, Collections.singletonList(ev), now);

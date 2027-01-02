@@ -630,7 +630,7 @@ final class UiKit {
 
         TextView badge = t.makeMonoBadge(
                 c,
-                Config.isFullVariant(c) ? "v2.0 FULL" : "v2.0 CORE",
+                Config.isFullVariant(c) ? "v2.1 FULL" : "v2.1 CORE",
                 t.accentSoft,
                 t.accent,
                 t.strokeStrong);

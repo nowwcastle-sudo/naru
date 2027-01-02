@@ -145,6 +145,8 @@ public final class WebDavAndOneDriveTest {
                 "chal123",
                 "state123");
         assert url.startsWith(OneDriveClient.AUTH_ENDPOINT);
+        assert OneDriveClient.AUTH_ENDPOINT.contains("/consumers/");
+        assert OneDriveClient.TOKEN_ENDPOINT.contains("/consumers/");
         assert url.contains("code_challenge_method=S256");
         assert url.contains("Files.ReadWrite.AppFolder");
         assert OneDriveClient.UPLOAD_CHUNK_BYTES % (320 * 1024) == 0;
@@ -168,6 +170,10 @@ public final class WebDavAndOneDriveTest {
                     byte[] j = ("{\"access_token\":\"acc1\",\"refresh_token\":\"ref2\",\"expires_in\":3600}")
                             .getBytes(StandardCharsets.UTF_8);
                     return new MockResp(200, "application/json", j);
+                }
+                if ("GET".equals(method) && "/v1.0/me/drive/special/approot".equals(target)) {
+                    return new MockResp(200, "application/json",
+                            "{\"id\":\"approot1\",\"name\":\"Naru Mobile Bridge\"}".getBytes(StandardCharsets.UTF_8));
                 }
                 if ("GET".equals(method) && target.startsWith("/v1.0/me?")) {
                     return new MockResp(200, "application/json",

@@ -22,8 +22,8 @@ import java.util.Map;
  */
 public final class OneDriveClient {
 
-    public static final String AUTH_ENDPOINT = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
-    public static final String TOKEN_ENDPOINT = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+    public static final String AUTH_ENDPOINT = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize";
+    public static final String TOKEN_ENDPOINT = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
     public static final String GRAPH_BASE = "https://graph.microsoft.com/v1.0";
     public static final String REDIRECT_URI_CUSTOM = "io.github.nowwcastle.naru://onedrive/callback";
     public static final String EXPECTED_HOST = "onedrive";
@@ -55,6 +55,7 @@ public final class OneDriveClient {
     private String refreshToken;
     private String accessToken = "";
     private long accessExpiresAtMs = 0L;
+    private boolean appRootReady = false;
 
     public OneDriveClient(String clientId, String refreshToken, TokenListener tokenListener) {
         this(clientId, refreshToken, TOKEN_ENDPOINT, GRAPH_BASE, tokenListener);
@@ -181,11 +182,42 @@ public final class OneDriveClient {
         throw new DriveException(401, "OneDrive unauthorized", 0L);
     }
 
-    public synchronized void putSmallBytes(String relPath, String contentType, byte[] data) throws IOException {
-        byte[] body = data == null ? new byte[0] : data;
-        String url = graphBase + "/me/drive/special/approot:/" + encodeAppRootPath(relPath) + ":/content";
+    private void ensureAppRoot(boolean force) throws IOException {
+        if (appRootReady && !force) {
+            return;
+        }
+        String url = graphBase + "/me/drive/special/approot";
         for (int attempt = 0; attempt < 2; attempt++) {
             String tok = ensureAccessToken(attempt > 0);
+            HttpURLConnection conn = openConn(url, "GET", tok, READ_TIMEOUT_MS);
+            try {
+                int code = conn.getResponseCode();
+                if (code == 401 && attempt == 0) {
+                    drainQuietly(conn.getErrorStream());
+                    continue;
+                }
+                if (code >= 200 && code < 300) {
+                    drainQuietly(conn.getInputStream());
+                    appRootReady = true;
+                    return;
+                }
+                long retryAfter = EventRules.retryAfterMs(conn.getHeaderField("Retry-After"));
+                drainQuietly(conn.getErrorStream());
+                throw new DriveException(code, "OneDrive approot init failed (HTTP " + code + ")", retryAfter);
+            } finally {
+                conn.disconnect();
+            }
+        }
+        throw new DriveException(401, "OneDrive unauthorized", 0L);
+    }
+
+    public synchronized void putSmallBytes(String relPath, String contentType, byte[] data) throws IOException {
+        byte[] body = data == null ? new byte[0] : data;
+        ensureAppRoot(false);
+        String url = graphBase + "/me/drive/special/approot:/" + encodeAppRootPath(relPath) + ":/content";
+        boolean retriedAppRoot = false;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            String tok = ensureAccessToken(attempt > 0 && !retriedAppRoot);
             HttpURLConnection conn = openConn(url, "PUT", tok, UPLOAD_TIMEOUT_MS);
             try {
                 conn.setDoOutput(true);
@@ -198,6 +230,12 @@ public final class OneDriveClient {
                 int code = conn.getResponseCode();
                 if (code == 401 && attempt == 0) {
                     drainQuietly(conn.getErrorStream());
+                    continue;
+                }
+                if (code == 404 && !retriedAppRoot) {
+                    drainQuietly(conn.getErrorStream());
+                    retriedAppRoot = true;
+                    ensureAppRoot(true);
                     continue;
                 }
                 if (code >= 200 && code < 300) {
@@ -277,6 +315,7 @@ public final class OneDriveClient {
     }
 
     private String createUploadSession(String relPath) throws IOException {
+        ensureAppRoot(false);
         String url = graphBase + "/me/drive/special/approot:/" + encodeAppRootPath(relPath) + ":/createUploadSession";
         Map<String, Object> item = new LinkedHashMap<String, Object>();
         item.put("@microsoft.graph.conflictBehavior", "replace");

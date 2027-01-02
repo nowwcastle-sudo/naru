@@ -1089,7 +1089,7 @@ final class SettingsTab {
             String em = Config.onedriveEmail(c);
             desc.setText("연결됨: " + (em.isEmpty() ? "(계정 확인됨)" : em) + (paused ? " · 일시정지" : " · 자동 동기화 활성"));
         } else if (builtIn) {
-            desc.setText("공식 Microsoft 앱 ID 내장됨 · Apps/Naru_Archive/ 전용 최소 권한(PKCE)");
+            desc.setText("공식 Microsoft 앱 ID 내장됨 · 개인 Microsoft 계정 Apps/Naru_Archive/ 전용 최소 권한(PKCE)");
         } else {
             desc.setText("Azure 앱 등록 후 발급받은 Application (client) ID를 입력하세요. (Apps/Naru_Archive/ 전용)");
         }

@@ -939,18 +939,25 @@ final class QuickFixTab {
             final OutboxStore.UnclassifiedGroupRow group,
             final int[] scopeMode,
             final boolean[] committed) {
-        List<String> chips = new ArrayList<String>(EventRules.DEFAULT_TAGS);
+        List<String> upperChips = new ArrayList<String>();
+        boolean hasIgnore = false;
+        for (String tag : EventRules.DEFAULT_TAGS) {
+            if ("ignore".equals(tag)) {
+                hasIgnore = true;
+            } else {
+                upperChips.add(tag);
+            }
+        }
         int gap = UiKit.dp(c, 4);
 
-        int gridCount = Math.min(6, chips.size());
-        for (int start = 0; start < gridCount; start += CHIPS_PER_ROW) {
+        for (int start = 0; start < upperChips.size(); start += CHIPS_PER_ROW) {
             LinearLayout row = new LinearLayout(c);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            int end = Math.min(start + CHIPS_PER_ROW, gridCount);
+            int end = Math.min(start + CHIPS_PER_ROW, upperChips.size());
 
             for (int i = start; i < end; i++) {
-                final String tag = chips.get(i);
-                LinearLayout chip = makeTagChip(c, t, tag, "ignore".equals(tag), false, new View.OnClickListener() {
+                final String tag = upperChips.get(i);
+                LinearLayout chip = makeTagChip(c, t, tag, false, false, new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         requestTagApply(c, host, cardOuter, group, tag, scopeMode[0], committed);
@@ -960,6 +967,12 @@ final class QuickFixTab {
                         0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
                 lp.setMargins(gap, gap, gap, gap);
                 row.addView(chip, lp);
+            }
+            for (int pad = end - start; pad < CHIPS_PER_ROW; pad++) {
+                LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                spLp.setMargins(gap, gap, gap, gap);
+                row.addView(new View(c), spLp);
             }
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -971,7 +984,7 @@ final class QuickFixTab {
 
         LinearLayout bottomRow = new LinearLayout(c);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
-        if (chips.contains("ignore")) {
+        if (hasIgnore) {
             LinearLayout ignoreChip = makeTagChip(c, t, "ignore", true, false, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {

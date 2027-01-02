@@ -255,6 +255,60 @@ public final class WebDavClient {
         }
     }
 
+    public void putBytesAtomic(String url, String contentType, byte[] data, String authHeader) throws IOException {
+        String tmpUrl = url + ".naru.tmp." + System.currentTimeMillis();
+        try {
+            putBytes(tmpUrl, contentType, data, authHeader);
+            int mv = moveUrl(tmpUrl, url, authHeader);
+            if (mv >= 200 && mv < 300) {
+                return;
+            }
+            if (mv == 405 || mv == 501) {
+                deleteQuietly(tmpUrl, authHeader);
+                putBytes(url, contentType, data, authHeader);
+                return;
+            }
+            deleteQuietly(tmpUrl, authHeader);
+            throw new DriveException(mv, "WebDAV MOVE failed (HTTP " + mv + ")", 0L);
+        } catch (IOException e) {
+            deleteQuietly(tmpUrl, authHeader);
+            throw e;
+        }
+    }
+
+    public void putFileAtomic(String url, String contentType, File file, String authHeader) throws IOException {
+        String tmpUrl = url + ".naru.tmp." + System.currentTimeMillis();
+        try {
+            putFile(tmpUrl, contentType, file, authHeader);
+            int mv = moveUrl(tmpUrl, url, authHeader);
+            if (mv >= 200 && mv < 300) {
+                return;
+            }
+            if (mv == 405 || mv == 501) {
+                deleteQuietly(tmpUrl, authHeader);
+                putFile(url, contentType, file, authHeader);
+                return;
+            }
+            deleteQuietly(tmpUrl, authHeader);
+            throw new DriveException(mv, "WebDAV MOVE failed (HTTP " + mv + ")", 0L);
+        } catch (IOException e) {
+            deleteQuietly(tmpUrl, authHeader);
+            throw e;
+        }
+    }
+
+    public int moveUrl(String srcUrl, String dstUrl, String authHeader) throws IOException {
+        return sendDavMethod(srcUrl, "MOVE", authHeader, null, dstUrl, "T");
+    }
+
+    private void deleteQuietly(String url, String authHeader) {
+        try {
+            sendSimpleMethod(url, "DELETE", authHeader);
+        } catch (Exception ignored) {
+            // Best-effort temp cleanup.
+        }
+    }
+
     private int sendSimpleMethod(String url, String method, String authHeader) throws IOException {
         HttpURLConnection conn = openConn(url, method, authHeader, READ_TIMEOUT_MS);
         try {
@@ -271,6 +325,12 @@ public final class WebDavClient {
      * JDK HttpURLConnection rejects with ProtocolException.
      */
     private int sendDavMethod(String rawUrl, String method, String authHeader, String depth) throws IOException {
+        return sendDavMethod(rawUrl, method, authHeader, depth, null, null);
+    }
+
+    private int sendDavMethod(
+            String rawUrl, String method, String authHeader, String depth,
+            String destination, String overwrite) throws IOException {
         URI uri = URI.create(rawUrl);
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.US);
         boolean tls = "https".equals(scheme);
@@ -302,6 +362,12 @@ public final class WebDavClient {
             req.append("User-Agent: Naru/2.1\r\n");
             if (depth != null) {
                 req.append("Depth: ").append(depth).append("\r\n");
+            }
+            if (destination != null && !destination.isEmpty()) {
+                req.append("Destination: ").append(destination).append("\r\n");
+            }
+            if (overwrite != null && !overwrite.isEmpty()) {
+                req.append("Overwrite: ").append(overwrite).append("\r\n");
             }
             if (authHeader != null && !authHeader.isEmpty()) {
                 req.append("Authorization: ").append(authHeader).append("\r\n");

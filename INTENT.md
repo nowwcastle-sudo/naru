@@ -1,4 +1,4 @@
-# Naru v2.0 — Intent & Architectural Contract
+# Naru v2.1 — Intent & Architectural Contract
 
 ## 1. Goal
 Build and verify **Naru v2.0** (`io.github.nowwcastle.naru`), a source-available, zero-dependency pure Android Java context bridge and accompanying Python AI reader SDK (`naru_read.py` + `AGENTS.md`) distributed under the **MITNC-1.0** (`LicenseRef-MITNC-1.0`) license. Naru captures mobile notifications, optional call/voice recordings (via Android SAF), and optional SMS (in the non-Play `full` variant), protects sensitive data on-device, and syncs encrypted daily logs and chunked audio blobs to user-owned cloud storage (`Google Drive` via `drive.file` PKCE) or optional filtered webhooks.
@@ -13,7 +13,7 @@ Build and verify **Naru v2.0** (`io.github.nowwcastle.naru`), a source-available
    - Zero secrets, OAuth Client IDs, keystores, or personal identifiers committed to the public repository.
 
 ## 3. Hard Constraints & Boundaries
-- **Package & SDK**: `io.github.nowwcastle.naru`, `versionCode=20`, `versionName="2.0"`, `minSdkVersion=29`, `targetSdkVersion=36`.
+- **Package & SDK**: `io.github.nowwcastle.naru`, `versionCode=21`, `versionName="2.1"`, `minSdkVersion=29`, `targetSdkVersion=36`.
 - **Dual Variants**:
   - `core` (`manifest/AndroidManifest.core.xml` -> `build/naru-core.apk`): Google Play compliant — NO `RECEIVE_SMS`, NO `MANAGE_EXTERNAL_STORAGE`, NO `SmsReceiver`.
   - `full` (`manifest/AndroidManifest.full.xml` -> `build/naru-full.apk`): Includes `RECEIVE_SMS` and `SmsReceiver`, NO `MANAGE_EXTERNAL_STORAGE`.
@@ -26,7 +26,7 @@ Build and verify **Naru v2.0** (`io.github.nowwcastle.naru`), a source-available
 - **Daily JSONL Archive** (`YYYY-MM/events/YYYY-MM-DD.jsonl`, <= 31 files/month) replacing hourly files.
 - **Per-Line Envelope & 64KB Chunk Streaming Encryption** (`Crypto.java` <-> `naru_read.py`) with HMAC-SHA256 blind event IDs and fail-closed GCM verification.
 - **One-Way Feedback Loop**: Unclassified quick-fix emits `tag_feedback` events; `naru_read.py` validates candidate rules against ReDoS and updates encrypted `rules/ai_rules.json.naru` without pushing rules back to Android.
-- **Pluggable `StorageSink`**: Decouples `GoogleDriveSink` and `WebhookSink` to allow future `v1.1` OneDrive and `v1.2` WebDAV sinks without changing collectors or outbox storage.
+- **Pluggable `StorageSink`**: Decouples `GoogleDriveSink`, `OneDriveSink` (Microsoft Graph PKCE `Files.ReadWrite.AppFolder`), `WebDavSink` (HTTPS-only RFC 4918), and `WebhookSink` without changing collectors or outbox storage (`DB_VERSION = 3`, `audio_sink_state`).
 
 ## 5. Completion Criteria
 - [x] Dual APK build (`build.bat all`) succeeds cleanly for `core` and `full` with `apksigner verify` and `aapt2 dump permissions` assertions passing, and forward-slash ZIP asset packaging verified at runtime.
@@ -35,7 +35,7 @@ Build and verify **Naru v2.0** (`io.github.nowwcastle.naru`), a source-available
 - [x] Full adversarial audit (`docs/HARDENING_AUDIT.md`), upfront self-verification gate (`tools/spec_gate.py --unit all`), and runtime smoke verification on real Galaxy S10 (API 31) and Android 16 emulator (API 36) pass with `0` fatal crashes and `0` ANRs.
 
 ## 6. Verification Status
-- **Current Stage**: `S6` (v3.0 Hardening, AI-Native SDK v2, Option A 2-Layer Rule Pull, Human UX Upgrades & Local Verification Loop — verified via `verify_loop.py --strict --with-apks --mutate`, dual release APK builds, and real Galaxy S10 `v1 -> v2` in-place upgrade soak).
+- **Current Stage**: `S7` (v2.1 Multi-Cloud: OneDrive PKCE AppFolder + HTTPS NAS/WebDAV + DB v3 + MITNC-1.0 + Bilingual READMEs; official dual signed builds & `verify_loop.py --strict --with-apks --mutate` covering 6 Java suites + 28 Python tests).
 - **Verified**:
   - `build.bat all` (with `tools/gen_build_config.ps1`): 5/5 pure-Java test suites (`CryptoTest`, `MaskerTest`, `EventRulesTest`, `DriveAndWebhookTest`, `PhoneOverridesAndSmsDedupTest`) passed with `-ea`; official signed `build/naru-core.apk` (`189,292` bytes, SHA-256 `7E4D4569EE25E8750FAC9C683D51BDB93E1BBA83A7A9CA7A0FA1D73786DF618A`) and `build/naru-full.apk` (`189,292` bytes, SHA-256 `B789467E853DE6595BCA1F83532000EA4EA33349B34BD4F48B1111FE0428EE51`, cert SHA-256 `56798d0f4fc8083d8d5e1c12163776dd033984448d9c2d8a53b0c2fdcf217295`, no `android:debuggable`) passed `apksigner verify`, `aapt2 dump permissions`, raw ZIP forward-slash asset checks, LF asset checks, `drive_kit/` SHA-256 parity, and live OAuth URL probe (`REVERSE`/`CUSTOM` `HTTP 200`, `0` mismatch).
   - **Key v3.0 Upgrades (Waves 0–3)**:

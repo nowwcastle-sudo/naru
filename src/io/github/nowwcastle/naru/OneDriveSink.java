@@ -67,6 +67,8 @@ public final class OneDriveSink implements StorageSink {
             client.putSmallBytes("rules/phone_overrides.json.naru", "application/x-ndjson",
                     CloudKitHelper.buildEmptyOverridesStub(c));
         }
+        client.putSmallBytes("_meta.json", "application/json",
+                CloudKitHelper.buildMetaJsonBytes(c, id(), GoogleDriveSink.KIT_VERSION));
         Config.setOnedriveKitVersion(c, GoogleDriveSink.KIT_VERSION);
     }
 

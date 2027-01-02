@@ -43,14 +43,16 @@ public final class WebDavSink implements StorageSink {
         String a = auth(c);
         client.ensureDirectoryPath(b, ARCHIVE_DIR + "/tools", a);
         client.ensureDirectoryPath(b, ARCHIVE_DIR + "/rules", a);
-        client.putBytes(WebDavClient.resolveUrl(b, ARCHIVE_DIR + "/AGENTS.md"),
+        client.putBytesAtomic(WebDavClient.resolveUrl(b, ARCHIVE_DIR + "/AGENTS.md"),
                 "text/markdown; charset=UTF-8", CloudKitHelper.readAssetBytes(c, "AGENTS.md"), a);
-        client.putBytes(WebDavClient.resolveUrl(b, ARCHIVE_DIR + "/tools/naru_read.py"),
+        client.putBytesAtomic(WebDavClient.resolveUrl(b, ARCHIVE_DIR + "/tools/naru_read.py"),
                 "text/x-python; charset=UTF-8", CloudKitHelper.readAssetBytes(c, "tools/naru_read.py"), a);
         String ovrUrl = WebDavClient.resolveUrl(b, ARCHIVE_DIR + "/rules/phone_overrides.json.naru");
         if (!client.headExists(ovrUrl, a)) {
-            client.putBytes(ovrUrl, "application/x-ndjson", CloudKitHelper.buildEmptyOverridesStub(c), a);
+            client.putBytesAtomic(ovrUrl, "application/x-ndjson", CloudKitHelper.buildEmptyOverridesStub(c), a);
         }
+        client.putBytesAtomic(WebDavClient.resolveUrl(b, ARCHIVE_DIR + "/_meta.json"),
+                "application/json", CloudKitHelper.buildMetaJsonBytes(c, id(), GoogleDriveSink.KIT_VERSION), a);
         Config.setWebdavKitVersion(c, GoogleDriveSink.KIT_VERSION);
     }
 
@@ -82,7 +84,7 @@ public final class WebDavSink implements StorageSink {
             String existing = CloudKitHelper.loadOrHydrateDay(c, id(), dayKey, rel,
                     p -> client.getBytes(fileUrl, a));
             String merged = CloudKitHelper.mergeNewEventLines(existing, e.getValue());
-            client.putBytes(fileUrl, "application/x-ndjson", merged.getBytes(StandardCharsets.UTF_8), a);
+            client.putBytesAtomic(fileUrl, "application/x-ndjson", merged.getBytes(StandardCharsets.UTF_8), a);
             CloudKitHelper.saveDayCacheAtomic(c, id(), dayKey, merged);
         }
         long lastSeq = rows.get(rows.size() - 1).seq;
@@ -108,7 +110,7 @@ public final class WebDavSink implements StorageSink {
         try {
             client.ensureDirectoryPath(b, dir, a);
             staged = CloudKitHelper.stageAudioFile(c, id(), row, encrypt);
-            client.putFile(fileUrl, encrypt ? "application/octet-stream" : DriveRules.mime(name), staged, a);
+            client.putFileAtomic(fileUrl, encrypt ? "application/octet-stream" : DriveRules.mime(name), staged, a);
             row.state = OutboxStore.AUDIO_STATE_DONE;
             row.doneMs = System.currentTimeMillis();
             row.sessionUri = null;

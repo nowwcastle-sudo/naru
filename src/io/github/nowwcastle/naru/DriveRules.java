@@ -42,7 +42,7 @@ public final class DriveRules {
     }
 
     public static String dayKey(long ms, ZoneId zone) {
-        return EventRules.dayKey(ms, zone);
+        return EventRules.dayKey(EventRules.timestamp(ms, System.currentTimeMillis()), zone);
     }
 
     public static String monthKey(long ms) {
@@ -50,7 +50,7 @@ public final class DriveRules {
     }
 
     public static String monthKey(long ms, ZoneId zone) {
-        return dayKey(ms, zone).substring(0, 7);
+        return dayKey(EventRules.timestamp(ms, System.currentTimeMillis()), zone).substring(0, 7);
     }
 
     public static String eventsFolderPath(String dayKey) {

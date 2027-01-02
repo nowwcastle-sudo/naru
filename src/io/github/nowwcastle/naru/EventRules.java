@@ -23,6 +23,7 @@ public final class EventRules {
     public static final int MAX_BODY_CHARS = 4000;
     public static final int MAX_FIELD_CHARS = 200;
 
+    public static final long URGENT_DEBOUNCE_MS = 2_000L;
     public static final long SMART_DEBOUNCE_MS = 45_000L;
     public static final long DRIVE_EVENT_INTERVAL_MS = 120_000L;
     public static final int DRIVE_IMMEDIATE_BATCH_THRESHOLD = 50;
@@ -96,11 +97,90 @@ public final class EventRules {
                     "payment",
                     "delivery",
                     "chat",
+                    "call",
+                    "email",
+                    "schedule",
+                    "social",
                     "promo",
                     "system",
                     "ignore"
             ))
     );
+
+    public static final Set<String> KNOWN_EMAIL_PACKAGES = Collections.unmodifiableSet(
+            new LinkedHashSet<String>(Arrays.asList(
+                    "com.google.android.gm",
+                    "com.microsoft.office.outlook",
+                    "com.yahoo.mobile.client.android.mail",
+                    "com.samsung.android.email.provider",
+                    "com.nhn.android.mail",
+                    "net.daum.android.mail",
+                    "ch.protonmail.android",
+                    "com.fsck.k9",
+                    "me.bluemail.mail"
+            ))
+    );
+
+    public static final Set<String> KNOWN_SOCIAL_PACKAGES = Collections.unmodifiableSet(
+            new LinkedHashSet<String>(Arrays.asList(
+                    "com.instagram.android",
+                    "com.instagram.barcelona",
+                    "com.twitter.android",
+                    "com.facebook.katana",
+                    "com.linkedin.android",
+                    "com.reddit.frontpage",
+                    "com.zhiliaoapp.musically",
+                    "com.ss.android.ugc.trill",
+                    "xyz.blueskyweb.app",
+                    "com.pinterest"
+            ))
+    );
+
+    public static final Set<String> KNOWN_SCHEDULE_PACKAGES = Collections.unmodifiableSet(
+            new LinkedHashSet<String>(Arrays.asList(
+                    "com.google.android.calendar",
+                    "com.samsung.android.calendar",
+                    "com.android.calendar",
+                    "com.google.android.deskclock",
+                    "com.sec.android.app.clockpackage",
+                    "com.todoist",
+                    "com.microsoft.todos"
+            ))
+    );
+
+    public static final Set<String> KNOWN_CALL_PACKAGES = Collections.unmodifiableSet(
+            new LinkedHashSet<String>(Arrays.asList(
+                    "com.samsung.android.incallui",
+                    "com.samsung.android.dialer",
+                    "com.google.android.dialer",
+                    "com.android.dialer",
+                    "com.android.incallui",
+                    "com.android.server.telecom"
+            ))
+    );
+
+    private static final String[] CALL_CHANNEL_HINTS = {
+            "call", "calls", "missed_call", "incoming_call", "voicemail", "phone_call"
+    };
+    private static final String[] CALL_KEYWORDS = {
+            "부재중 전화", "부재중전화", "수신 전화", "음성사서함", "missed call", "incoming call", "voicemail"
+    };
+    private static final String[] EMAIL_CHANNEL_HINTS = {
+            "email", "new_mail", "gmail", "outlook"
+    };
+    private static final String[] SCHEDULE_CHANNEL_HINTS = {
+            "reminders", "reminder", "calendar", "schedule", "alarm"
+    };
+    private static final String[] SCHEDULE_KEYWORDS = {
+            "회의 시작", "일정 알림", "알람", "리마인더", "meeting starts", "calendar reminder", "upcoming event"
+    };
+    private static final String[] SOCIAL_CHANNEL_HINTS = {
+            "social", "likes", "followers", "mentions"
+    };
+    private static final String[] SOCIAL_KEYWORDS = {
+            "회원님을 팔로우", "좋아요를 눌렀", "댓글을 남겼", "회원님을 언급",
+            "started following you", "liked your post", "mentioned you in"
+    };
 
     private static final String[] OTP_CHANNEL_HINTS = {
             "otp", "2fa", "auth", "verify", "verification", "passcode", "security_code"
@@ -240,6 +320,13 @@ public final class EventRules {
         return PROTECTED_IGNORE_PACKAGES.contains(pkg.trim().toLowerCase(Locale.US));
     }
 
+    public static boolean isUrgentEvent(String kind, String tag) {
+        if ("otp".equals(tag)) {
+            return true;
+        }
+        return "sms".equals(kind) && !"promo".equals(tag) && !"ignore".equals(tag);
+    }
+
     public static String resolveTag(
             String groupKey,
             String category,
@@ -342,6 +429,29 @@ public final class EventRules {
                 || containsChannelHint(chan, CHAT_CHANNEL_HINTS)
                 || containsAny(combined, CHAT_KEYWORDS)) {
             return "chat";
+        }
+        if ("call".equals(cat) || "missed_call".equals(cat) || "voicemail".equals(cat)
+                || KNOWN_CALL_PACKAGES.contains(normPkg)
+                || containsChannelHint(chan, CALL_CHANNEL_HINTS)
+                || containsAny(combined, CALL_KEYWORDS)) {
+            return "call";
+        }
+        if ("email".equals(cat)
+                || KNOWN_EMAIL_PACKAGES.contains(normPkg)
+                || containsChannelHint(chan, EMAIL_CHANNEL_HINTS)) {
+            return "email";
+        }
+        if ("event".equals(cat) || "reminder".equals(cat) || "alarm".equals(cat)
+                || KNOWN_SCHEDULE_PACKAGES.contains(normPkg)
+                || containsChannelHint(chan, SCHEDULE_CHANNEL_HINTS)
+                || containsAny(combined, SCHEDULE_KEYWORDS)) {
+            return "schedule";
+        }
+        if ("social".equals(cat)
+                || KNOWN_SOCIAL_PACKAGES.contains(normPkg)
+                || containsChannelHint(chan, SOCIAL_CHANNEL_HINTS)
+                || containsAny(combined, SOCIAL_KEYWORDS)) {
+            return "social";
         }
         return "unclassified";
     }

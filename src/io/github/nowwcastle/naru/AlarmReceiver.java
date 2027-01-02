@@ -25,6 +25,8 @@ public final class AlarmReceiver extends BroadcastReceiver {
         }
         if (SinkDispatcher.ACTION_WAKE_DRIVE_EVENTS.equals(action)
                 || SinkDispatcher.ACTION_WAKE_DRIVE_AUDIO.equals(action)
+                || SinkDispatcher.ACTION_WAKE_ONEDRIVE.equals(action)
+                || SinkDispatcher.ACTION_WAKE_WEBDAV.equals(action)
                 || SinkDispatcher.ACTION_WAKE_WEBHOOK.equals(action)) {
             SinkDispatcher.onWakeAction(context, action);
         }

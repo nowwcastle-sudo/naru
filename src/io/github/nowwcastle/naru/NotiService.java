@@ -116,6 +116,12 @@ public final class NotiService extends NotificationListenerService {
     }
 
     @Override
+    public void onListenerDisconnected() {
+        super.onListenerDisconnected();
+        requestRebindIfNeeded(this);
+    }
+
+    @Override
     public void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
         bgExec.shutdownNow();
@@ -297,6 +303,7 @@ public final class NotiService extends NotificationListenerService {
         Map<String, String> overrides = db.tagOverrides();
         String appLabel = null;
         boolean anyInserted = false;
+        boolean anyUrgent = false;
 
         for (EventRules.MessageEntry entry : entries) {
             String effSender = entry.sender.isEmpty() ? snap.title : entry.sender;
@@ -364,11 +371,14 @@ public final class NotiService extends NotificationListenerService {
             markSeenMessage(dedupKey, entry.tsMs);
             if (inserted) {
                 anyInserted = true;
+                if (EventRules.isUrgentEvent("noti", tag)) {
+                    anyUrgent = true;
+                }
             }
         }
 
         if (anyInserted) {
-            SinkDispatcher.onEventQueued(this);
+            SinkDispatcher.onEventQueued(this, anyUrgent);
         }
     }
 

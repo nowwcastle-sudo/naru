@@ -201,17 +201,38 @@ final class SettingsTab {
         boolean stale = drivePending > 0
                 && lastOkMs > 0L
                 && (System.currentTimeMillis() - lastOkMs) > STALE_DRIVE_MS;
+        long now = System.currentTimeMillis();
+        int odStreak = Config.onedriveErrorStreak(c);
+        String odErr = Config.onedriveErrorCode(c);
+        int odPending = OutboxStore.get(c).pendingEventsCount(OutboxStore.SINK_ONEDRIVE);
+        boolean odStale = Config.onedriveActive(c) && odPending > 0
+                && Config.lastOneDriveFlushMs(c) > 0L && (now - Config.lastOneDriveFlushMs(c)) > STALE_DRIVE_MS;
+        int wdStreak = Config.webdavErrorStreak(c);
+        String wdErr = Config.webdavErrorCode(c);
+        int wdPending = OutboxStore.get(c).pendingEventsCount(OutboxStore.SINK_WEBDAV);
+        boolean wdStale = Config.webdavActive(c) && wdPending > 0
+                && Config.lastWebdavFlushMs(c) > 0L && (now - Config.lastWebdavFlushMs(c)) > STALE_DRIVE_MS;
         boolean keyMismatch = Config.OVR_KEY_MISMATCH.equals(ovrStatus);
+        boolean odErrActive = Config.onedriveActive(c) && odStreak > 0;
+        boolean wdErrActive = Config.webdavActive(c) && wdStreak > 0;
+        boolean notiRevoked = !host.isNotificationListenerEnabled();
+        boolean safRevoked = Config.audioEnabled(c) && !SafAudioCollector.hasPersistedSafPermission(c);
 
-        if (streak <= 0 && failedAudio <= 0 && !keyMismatch && !stale) {
+        if (streak <= 0 && failedAudio <= 0 && !keyMismatch && !stale
+                && !odErrActive && !odStale && !wdErrActive && !wdStale
+                && !notiRevoked && !safRevoked) {
             slot.setVisibility(View.GONE);
             return;
         }
 
         String msg;
         String actionLabel = "지금 동기화";
-        int actionKind = 0; // 0=sync, 1=reauth, 2=key
-        if (keyMismatch) {
+        int actionKind = 0; // 0=sync, 1=reauth, 2=key, 3=onedrive, 4=noti, 5=saf
+        if (notiRevoked) {
+            msg = "알림 접근 권한이 해제됨 · 재허용 필요";
+            actionLabel = "권한 열기";
+            actionKind = 4;
+        } else if (keyMismatch) {
             msg = "AI 규칙 복호화 키 불일치 (KEY_MISMATCH)";
             actionLabel = "키 확인";
             actionKind = 2;
@@ -219,10 +240,28 @@ final class SettingsTab {
             msg = "Drive 인증 오류 (" + errCode + ") · 재연결 필요";
             actionLabel = "재인증";
             actionKind = 1;
+        } else if (odErrActive && (Config.ERR_AUTH_401.equals(odErr) || Config.ERR_SCOPE_403_404.equals(odErr))) {
+            msg = "OneDrive 인증 오류 (" + odErr + ") · 재연결 필요";
+            actionLabel = "재인증";
+            actionKind = 3;
+        } else if (wdErrActive && (Config.ERR_AUTH_401.equals(wdErr) || Config.ERR_SCOPE_403_404.equals(wdErr))) {
+            msg = "NAS/WebDAV 인증 오류 (" + wdErr + ") · 계정 확인";
+        } else if (safRevoked) {
+            msg = "녹음 폴더(SAF) 권한이 해제됨 · 다시 선택 필요";
+            actionLabel = "폴더 선택";
+            actionKind = 5;
         } else if (streak > 0) {
             msg = "Drive 동기화 오류 " + streak + "회 (" + errCode + ")";
+        } else if (odErrActive) {
+            msg = "OneDrive 동기화 오류 " + odStreak + "회 (" + odErr + ")";
+        } else if (wdErrActive) {
+            msg = "NAS/WebDAV 오류 " + wdStreak + "회 (" + wdErr + ")";
         } else if (failedAudio > 0) {
             msg = "녹음 업로드 실패 " + failedAudio + "건";
+        } else if (odStale) {
+            msg = "OneDrive 대기 " + odPending + "건 · 16시간 이상 미전송";
+        } else if (wdStale) {
+            msg = "NAS/WebDAV 대기 " + wdPending + "건 · 16시간 이상 미전송";
         } else {
             msg = "Drive 대기 " + drivePending + "건 · 16시간 이상 미전송";
         }
@@ -255,6 +294,12 @@ final class SettingsTab {
                     host.startDrivePkceFlow();
                 } else if (chosenAction == 2) {
                     showImportKeyDialog(c, host);
+                } else if (chosenAction == 3) {
+                    host.startOneDrivePkceFlow();
+                } else if (chosenAction == 4) {
+                    host.launchNotificationListenerSettings();
+                } else if (chosenAction == 5) {
+                    host.launchSafTreePicker();
                 } else {
                     SinkDispatcher.syncNow(c);
                     host.toast("동기화를 시작했습니다.");
@@ -1547,30 +1592,43 @@ final class SettingsTab {
 
         LinearLayout grid = new LinearLayout(c);
         grid.setOrientation(LinearLayout.VERTICAL);
-        for (final String tag : tags) {
-            CheckBox cb = new CheckBox(NaruTheme.themedContext(c));
-            cb.setText(tag);
-            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-            cb.setTextColor(t.text);
-            cb.setMinimumHeight(UiKit.dp(c, 48));
-            cb.setMinHeight(UiKit.dp(c, 48));
-            t.styleCheckBox(cb);
-            cb.setChecked(selected.contains(tag));
-            cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-                @Override
-                public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                    if (isChecked) {
-                        selected.add(tag);
-                    } else {
-                        selected.remove(tag);
-                    }
-                    Config.setWebhookTagFilters(c, selected);
+        for (int i = 0; i < tags.size(); i += 2) {
+            LinearLayout row = new LinearLayout(c);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int col = 0; col < 2; col++) {
+                int idx = i + col;
+                LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                if (idx < tags.size()) {
+                    final String tag = tags.get(idx);
+                    CheckBox cb = new CheckBox(NaruTheme.themedContext(c));
+                    cb.setText(tag);
+                    cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    cb.setTextColor(t.text);
+                    cb.setMinimumHeight(UiKit.dp(c, 48));
+                    cb.setMinHeight(UiKit.dp(c, 48));
+                    t.styleCheckBox(cb);
+                    cb.setChecked(selected.contains(tag));
+                    cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                        @Override
+                        public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                            if (isChecked) {
+                                selected.add(tag);
+                            } else {
+                                selected.remove(tag);
+                            }
+                            Config.setWebhookTagFilters(c, selected);
+                        }
+                    });
+                    row.addView(cb, cellLp);
+                } else {
+                    row.addView(new View(c), cellLp);
                 }
-            });
-            LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+            }
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            cbLp.bottomMargin = UiKit.dp(c, 4);
-            grid.addView(cb, cbLp);
+            rLp.bottomMargin = UiKit.dp(c, 2);
+            grid.addView(row, rLp);
         }
         body.addView(grid);
     }

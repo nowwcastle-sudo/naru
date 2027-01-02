@@ -1,17 +1,23 @@
 # Naru Archive — Agent Protocol (`tools/naru_read.py`)
 
-Machine-first protocol for `Naru_Archive/`. Run `python tools/naru_read.py --schema` for flags, tags, and contract JSON.
+Machine-first protocol for Naru archives (`Naru_Archive/` on Google Drive & HTTPS WebDAV, App Folder on OneDrive).
+Run `python tools/naru_read.py --schema` for live supported commands, flags (`--tz`, `--strict`, `--version`), universal default tags (11), and contract rules. Each archive root carries a non-PII `_meta.json` (`format_version`, `kit_version`, `connector`, `kfp`, `updated_ms`).
 
 ## 4 Invariants
-1. **0% PII Persistence**: Never store raw bodies, phone numbers, OTPs, or secrets outside `Naru_Archive/`. Quote minimal summaries only.
+1. **0% PII Persistence**: Never store raw bodies, phone numbers, OTPs, or secrets outside the encrypted archive. Quote minimal summaries only.
 2. **Secret Hygiene**: Pass `NARU_KEY` (and optional comma-separated `NARU_KEYRING`) via env only. Never print, echo, or commit keys.
 3. **Reader Only**: Use `tools/naru_read.py` for all reads, clustering, rule updates, and audio decryption; never hand-decrypt JSONL.
 4. **Protected-App & Retroactive Safety**: Never set `tag=ignore` on SMS/telecom packages or `|sms|*` without `--approve-ignore`. Never run `--retroactive` on today's file without `--force-today`.
 
+## Tag Boundary & Zero-Assumption Rule
+- **Universal Default Tags (11) vs Custom Tags**: Built-in global defaults are `otp`, `payment`, `delivery`, `chat`, `call`, `email`, `schedule`, `social`, `promo`, `system`, `ignore` (read live from `--schema` `tags`). Custom tags (e.g., `work`, `family`, `news`, `health`, `finance`) MUST match `tag_regex` (`^[a-z0-9_-]{1,32}$`) and live only in user/AI rules.
+- **Resilience & Timezone**: Reads skip isolated corrupt/rotated lines when a key is present and report `stats.skipped_lines`/`stats.failed_files` (fail-closed if 0 lines succeed, `--strict`, or `--retroactive`). Pass `--tz <IANA|±HH:MM>` for timezone-independent date bounds.
+- **Global / Zero-PII Rule Generation**: Derive rules strictly from observed archive patterns (`cluster --agent` / `pending-feedback`); never assume personal apps, local paths, or private routines.
+
 ## 3-Step Agent Loop
-1. **Health**: `python tools/naru_read.py doctor --root <archive> --agent` (verify `key_valid`, `kfp`, `phone_overrides.rev`).
+1. **Health**: `python tools/naru_read.py doctor --root <archive> --agent` (verify `key_valid`, `kfp`, `sample_decrypt.status`, `meta`, `phone_overrides.rev`).
 2. **Inspect**: `cluster --tag unclassified --agent` or `query --cursor <ts_ms:id> --fields id,ts_ms,pkg,tag_effective,title --max-body-chars 120 --agent`.
-3. **Rule & Project**: Preview `apply-rules --batch - --dry-run --agent`, then commit `apply-rules --batch - --agent` (auto-projects non-regex rules in-place to `rules/phone_overrides.json.naru` preserving Drive `fileId`).
+3. **Rule & Project**: Preview `apply-rules --batch - --dry-run --agent`, then commit `apply-rules --batch - --agent` (projects non-regex rules in-place to `rules/phone_overrides.json.naru`, preserving Drive `fileId`).
 
 ## Error Recovery Table
 | Code | Exit | Action |

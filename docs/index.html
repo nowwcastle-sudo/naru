@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Naru (나루) — Zero-Knowledge Mobile Context Bridge</title>
-  <meta name="description" content="Dependency-free Android bridge that encrypts notifications, optional SMS, and SAF recordings on-device and syncs straight to your own Google Drive.">
+  <meta name="description" content="Dependency-free Android bridge that encrypts notifications, optional SMS, and SAF recordings on-device and syncs straight to your own Google Drive, OneDrive, or HTTPS NAS/WebDAV.">
   <style>
     :root {
       color-scheme: dark light;
@@ -347,7 +347,7 @@
           </svg>
         </span>
         <span>Naru</span>
-        <span class="badge mono">v2.0</span>
+        <span class="badge mono">v2.1</span>
       </a>
       <div class="nav-links">
         <a class="hide-sm" href="https://github.com/nowwcastle-sudo/naru">Source</a>
@@ -361,7 +361,7 @@
       <p class="lead">
         Naru (나루) captures Android notifications, optional SMS, and selected call recordings,
         masks and encrypts them on-device with AES-256-GCM, and writes straight to your own
-        Google Drive (<span class="mono">Naru_Archive/</span>).
+        Google Drive (<span class="mono">Naru_Archive/</span>), Microsoft OneDrive (App Folder), or your own HTTPS NAS/WebDAV.
       </p>
       <div class="actions">
         <a class="btn primary" href="https://github.com/nowwcastle-sudo/naru/releases">
@@ -391,7 +391,7 @@
           <ol class="flow-list">
             <li class="flow-item"><span class="step-num mono">01</span><div><strong>Capture locally:</strong> Notifications, opt-in SMS (<span class="mono">full</span>), and user-picked SAF recordings queue inside private SQLite WAL (<span class="mono">outbox.db</span>).</div></li>
             <li class="flow-item"><span class="step-num mono">02</span><div><strong>Mask &amp; encrypt on-device:</strong> OTPs, card numbers, accounts, and RRNs are masked before AES-256-GCM encryption with your <span class="mono">NARU_KEY</span>.</div></li>
-            <li class="flow-item"><span class="step-num mono">03</span><div><strong>Direct Drive relay:</strong> OAuth 2.0 PKCE with minimal <span class="mono">drive.file</span> scope writes daily JSONL logs and chunked <span class="mono">.m4a.naru</span> files to <span class="mono">Naru_Archive/</span>.</div></li>
+            <li class="flow-item"><span class="step-num mono">03</span><div><strong>Direct cloud relay:</strong> Minimal PKCE scopes (<span class="mono">drive.file</span> / <span class="mono">Files.ReadWrite.AppFolder</span>) or HTTPS WebDAV write daily JSONL logs and chunked <span class="mono">.m4a.naru</span> files straight to your storage.</div></li>
             <li class="flow-item"><span class="step-num mono">04</span><div><strong>Read with any AI:</strong> Run the bundled pure-Python <span class="mono">tools/naru_read.py</span> and <span class="mono">AGENTS.md</span> to query decrypted context locally.</div></li>
           </ol>
         </div>
@@ -409,7 +409,7 @@
           </div>
           <ul class="kv-list">
             <li><strong>Zero backend:</strong> No developer servers, ads, analytics, or crash SDKs.</li>
-            <li><strong>Single scope:</strong> Only <span class="mono">drive.file</span> — Naru cannot see your other Drive files.</li>
+            <li><strong>Minimal scopes:</strong> Only <span class="mono">drive.file</span> / <span class="mono">Files.ReadWrite.AppFolder</span>, or your own HTTPS WebDAV endpoint.</li>
             <li><strong>Pure Java build:</strong> Auditable Android Java with zero third-party libraries.</li>
           </ul>
           <div class="vault mono">
@@ -455,8 +455,8 @@
           </div>
           <p style="margin:0;color:var(--secondary);font-size:14.5px;">
             나루는 개발자 서버를 거치지 않고 내 안드로이드 폰의 알림·선택적 문자·선택한 녹음 파일을 기기 안에서 마스킹하고
-            AES-256-GCM으로 암호화해 내 Google Drive(<span class="mono">Naru_Archive/</span>)에만 보관하는 오픈소스 브리지입니다.
-            <span class="mono">drive.file</span> 최소 권한만 쓰며, 함께 저장되는 <span class="mono">naru_read.py</span>로 개인 AI 비서가 안전하게 읽어갈 수 있습니다.
+            AES-256-GCM으로 암호화해 내 Google Drive(<span class="mono">Naru_Archive/</span>), OneDrive(앱 폴더), 또는 개인 HTTPS NAS/WebDAV에만 보관하는 오픈소스 브리지입니다.
+            최소 권한만 쓰며, 함께 저장되는 <span class="mono">naru_read.py</span>로 개인 AI 비서가 안전하게 읽어갈 수 있습니다.
           </p>
         </div>
       </article>

@@ -4,7 +4,7 @@
   "file_budgets": {
     "src/io/github/nowwcastle/naru/MainActivity.java": 750,
     "src/io/github/nowwcastle/naru/OutboxStore.java": 1250,
-    "drive_kit/tools/naru_read.py": 1450,
+    "drive_kit/tools/naru_read.py": 1650,
     "tools/verify_loop.py": 250
   },
   "pure_java_core": [

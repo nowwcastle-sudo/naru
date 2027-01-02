@@ -410,18 +410,96 @@ class NaruReadV2Tests(unittest.TestCase):
             _write_encrypted_event(day, old_enc, old_mac, "old-1", 1798156800000, title="Old")
             _write_encrypted_event(day, new_enc, new_mac, "new-1", 1798156801000, title="New")
 
-            # Without keyring -> fails on old event
-            r_fail = _run_cli(["query", "--root", str(root), "--agent", "--no-cache"], key=new_str)
+            # Without keyring -> skips old rotated line, returns valid new line, reports skipped_lines=1
+            r_partial = _run_cli(["query", "--root", str(root), "--agent", "--no-cache"], key=new_str)
+            self.assertEqual(r_partial.returncode, 0, r_partial.stderr)
+            partial_env = json.loads(r_partial.stdout.strip())
+            self.assertEqual([r["title"] for r in partial_env["data"]], ["New"])
+            self.assertEqual(partial_env["stats"]["skipped_lines"], 1)
+            self.assertEqual(partial_env["stats"]["failed_files"][0]["reason"], "decrypt_failed")
+
+            # With --strict -> fails closed on rotated line
+            r_fail = _run_cli(["query", "--root", str(root), "--strict", "--agent", "--no-cache"], key=new_str)
             self.assertNotEqual(r_fail.returncode, 0)
 
-            # With NARU_KEYRING -> decrypts both
+            # With NARU_KEYRING -> decrypts both with zero skips
             r_ok = _run_cli(
                 ["query", "--root", str(root), "--agent", "--no-cache"],
                 key=new_str, keyring=old_str,
             )
             self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
-            rows = json.loads(r_ok.stdout.strip())["data"]
-            self.assertEqual([r["title"] for r in rows], ["Old", "New"])
+            ok_env = json.loads(r_ok.stdout.strip())
+            self.assertEqual([r["title"] for r in ok_env["data"]], ["Old", "New"])
+            self.assertEqual(ok_env["stats"]["skipped_lines"], 0)
+
+    def test_v21_all_bad_fails_closed_and_doctor_sample_decrypt(self) -> None:
+        old_str, _, old_enc, old_mac = _make_key(51)
+        new_str, _, new_enc, new_mac = _make_key(53)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            day = root / "2026-12" / "events" / "2026-12-28.jsonl"
+            _write_encrypted_event(day, old_enc, old_mac, "only-old", 1798416000000, title="Old")
+
+            # 0 readable lines + >0 errors -> MUST fail closed (never fake empty success)
+            r_all_bad = _run_cli(["query", "--root", str(root), "--agent", "--no-cache"], key=new_str)
+            self.assertNotEqual(r_all_bad.returncode, 0)
+
+            # doctor reports sample_decrypt=failed when key mismatches newest file
+            r_doc_bad = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=new_str)
+            self.assertEqual(r_doc_bad.returncode, 0, r_doc_bad.stderr)
+            doc_bad = json.loads(r_doc_bad.stdout.strip())["data"]
+            self.assertEqual(doc_bad["sample_decrypt"]["status"], "failed")
+            self.assertTrue(any("NARU_KEY" in a for a in doc_bad["next_actions"]))
+
+            # doctor reports partial when 1 valid + 1 bad line exist
+            _write_encrypted_event(day, new_enc, new_mac, "new-ok", 1798416001000, title="New")
+            r_doc_part = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=new_str)
+            doc_part = json.loads(r_doc_part.stdout.strip())["data"]
+            self.assertEqual(doc_part["sample_decrypt"]["status"], "partial")
+
+            # doctor reports ok + reads _meta.json
+            (root / "_meta.json").write_text(
+                json.dumps({"format_version": 1, "kit_version": 4, "connector": "gdrive", "kfp": "12345678", "updated_ms": 1798416002000}),
+                encoding="utf-8",
+            )
+            r_doc_ok = _run_cli(["doctor", "--root", str(root), "--agent", "--no-cache"], key=new_str, keyring=old_str)
+            doc_ok = json.loads(r_doc_ok.stdout.strip())["data"]
+            self.assertEqual(doc_ok["sample_decrypt"]["status"], "ok")
+            self.assertEqual(doc_ok["meta"]["kit_version"], 4)
+            self.assertEqual(doc_ok["meta"]["connector"], "gdrive")
+
+    def test_v21_tz_window_version_schema_and_cache_isolation(self) -> None:
+        key_str, _, k_enc, k_mac = _make_key(59)
+        with tempfile.TemporaryDirectory() as tmp:
+            root_a = Path(tmp) / "archive_a"
+            root_b = Path(tmp) / "archive_b"
+            # 2027-01-01 02:00:00Z = 2027-01-01 11:00+09:00 = 2026-12-31 21:00-05:00
+            ts_ms = int(dt.datetime(2027, 1, 1, 2, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+            _write_encrypted_event(root_a / "2027-01" / "events" / "2027-01-01.jsonl", k_enc, k_mac, "tz-1", ts_ms, title="TzEv")
+
+            r_kst = _run_cli(["query", "--root", str(root_a), "--since", "2027-01-01", "--until", "2027-01-01", "--tz", "+09:00", "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(len(json.loads(r_kst.stdout.strip())["data"]), 1)
+
+            r_est = _run_cli(["query", "--root", str(root_a), "--since", "2026-12-31", "--until", "2026-12-31", "--tz", "-05:00", "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(len(json.loads(r_est.stdout.strip())["data"]), 1)
+
+            r_est_miss = _run_cli(["query", "--root", str(root_a), "--since", "2027-01-01", "--until", "2027-01-01", "--tz", "-05:00", "--agent", "--no-cache"], key=key_str)
+            self.assertEqual(len(json.loads(r_est_miss.stdout.strip())["data"]), 0)
+
+            r_ver = _run_cli(["--version"])
+            self.assertEqual(r_ver.returncode, 0)
+            self.assertIn("kit/4", r_ver.stdout)
+
+            r_sch = _run_cli(["--schema"])
+            sch = json.loads(r_sch.stdout.strip())
+            self.assertEqual(len(sch["tags"]), 11)
+            for tag in ("call", "email", "schedule", "social"):
+                self.assertIn(tag, sch["tags"])
+
+            p_a = naru_read._cache_db_path(root_a)
+            p_b = naru_read._cache_db_path(root_b)
+            self.assertNotEqual(p_a, p_b)
+            self.assertTrue(p_a.name.startswith("meta_"))
 
     def test_retroactive_refuses_today_unless_force_today(self) -> None:
         key_str, _, k_enc, k_mac = _make_key(41)

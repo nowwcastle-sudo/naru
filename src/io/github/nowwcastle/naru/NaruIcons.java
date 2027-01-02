@@ -38,6 +38,10 @@ final class NaruIcons {
     static final int TAG_SYSTEM = 35;
     static final int TAG_IGNORE = 36;
     static final int TAG_GENERIC = 37;
+    static final int TAG_CALL = 38;
+    static final int TAG_EMAIL = 39;
+    static final int TAG_SCHEDULE = 40;
+    static final int TAG_SOCIAL = 41;
 
     private NaruIcons() {}
 
@@ -70,6 +74,18 @@ final class NaruIcons {
         }
         if ("ignore".equals(tag)) {
             return TAG_IGNORE;
+        }
+        if ("call".equals(tag)) {
+            return TAG_CALL;
+        }
+        if ("email".equals(tag)) {
+            return TAG_EMAIL;
+        }
+        if ("schedule".equals(tag)) {
+            return TAG_SCHEDULE;
+        }
+        if ("social".equals(tag)) {
+            return TAG_SOCIAL;
         }
         return TAG_GENERIC;
     }
@@ -369,6 +385,47 @@ final class NaruIcons {
                 case TAG_IGNORE: {
                     cv.drawCircle(12f, 12f, 8.5f, paint);
                     cv.drawLine(6.2f, 6.2f, 17.8f, 17.8f, paint);
+                    break;
+                }
+                case TAG_CALL: {
+                    Path p = new Path();
+                    p.moveTo(6.5f, 4.5f);
+                    p.lineTo(9.5f, 4.5f);
+                    p.lineTo(10.8f, 8.2f);
+                    p.lineTo(8.8f, 10.2f);
+                    p.quadTo(10.5f, 13.5f, 13.8f, 15.2f);
+                    p.lineTo(15.8f, 13.2f);
+                    p.lineTo(19.5f, 14.5f);
+                    p.lineTo(19.5f, 17.5f);
+                    p.quadTo(19.5f, 19.5f, 17f, 19.5f);
+                    p.cubicTo(10.2f, 19.5f, 4.5f, 13.8f, 4.5f, 7f);
+                    p.quadTo(4.5f, 4.5f, 6.5f, 4.5f);
+                    p.close();
+                    cv.drawPath(p, paint);
+                    break;
+                }
+                case TAG_EMAIL: {
+                    cv.drawRoundRect(new RectF(3.5f, 6f, 20.5f, 18f), 2f, 2f, paint);
+                    Path p = new Path();
+                    p.moveTo(4.2f, 6.8f);
+                    p.lineTo(12f, 13f);
+                    p.lineTo(19.8f, 6.8f);
+                    cv.drawPath(p, paint);
+                    break;
+                }
+                case TAG_SCHEDULE: {
+                    cv.drawRoundRect(new RectF(4f, 5.5f, 20f, 19.5f), 2f, 2f, paint);
+                    cv.drawLine(4f, 10f, 20f, 10f, paint);
+                    cv.drawLine(8.5f, 3.5f, 8.5f, 7f, paint);
+                    cv.drawLine(15.5f, 3.5f, 15.5f, 7f, paint);
+                    cv.drawCircle(12f, 14.5f, 1.4f, fill);
+                    break;
+                }
+                case TAG_SOCIAL: {
+                    cv.drawCircle(9.2f, 9f, 3f, paint);
+                    cv.drawArc(new RectF(4f, 14f, 14.4f, 21f), 180f, 180f, false, paint);
+                    cv.drawCircle(16.2f, 10f, 2.2f, paint);
+                    cv.drawArc(new RectF(13.2f, 14.5f, 20f, 20.5f), 205f, 155f, false, paint);
                     break;
                 }
                 default:

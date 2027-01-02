@@ -43,7 +43,7 @@
 {"id": "c043", "kind": "noti", "pkg": "com.media.player", "channel_id": "playback", "category": "transport", "sender": "Music", "title": "Playing", "body": "Track 1", "expected_tag": "system"}
 {"id": "c044", "kind": "sms", "pkg": "", "channel_id": "sms", "category": "msg", "sender": "010-1234-5678", "title": "010-1234-5678", "body": "내일 오후 2시에 봅시다", "expected_tag": "unclassified"}
 {"id": "c045", "kind": "noti", "pkg": "com.samsung.android.messaging", "channel_id": "CHANNEL_ID_SMS_MMS", "category": "msg", "sender": "010-1234-5678", "title": "010-1234-5678", "body": "장문 LMS 안내 메시지입니다", "expected_tag": "unclassified"}
-{"id": "c046", "kind": "noti", "pkg": "com.google.android.gm", "channel_id": "mail_main", "category": "email", "sender": "newsletter", "title": "Weekly digest", "body": "Here are top stories", "expected_tag": "unclassified"}
+{"id": "c046", "kind": "noti", "pkg": "com.google.android.gm", "channel_id": "mail_main", "category": "email", "sender": "newsletter", "title": "Weekly digest", "body": "Here are top stories", "expected_tag": "email"}
 {"id": "c047", "kind": "noti", "pkg": "com.forum.app", "channel_id": "thread", "category": "", "sender": "Forum", "title": "Topic", "body": "New comment posted", "expected_tag": "unclassified"}
 {"id": "c048", "kind": "noti", "pkg": "com.mail.app", "channel_id": "unread", "category": "", "sender": "Inbox", "title": "Summary", "body": "3 items waiting", "expected_tag": "unclassified"}
 {"id": "c049", "kind": "noti", "pkg": "com.files.app", "channel_id": "download", "category": "", "sender": "Files", "title": "File", "body": "Ready to view", "expected_tag": "unclassified"}
@@ -97,4 +97,4 @@
 {"id": "c097", "kind": "noti", "pkg": "com.example.chatapp", "channel_id": "chat_thread", "category": "", "sender": "Minji", "title": "Minji", "body": "See you soon", "expected_tag": "chat"}
 {"id": "c098", "kind": "noti", "pkg": "com.example.helper", "channel_id": "messages", "category": "msg", "sender": "Helper", "title": "Helper", "body": "Done processing", "expected_tag": "chat"}
 {"id": "c099", "kind": "noti", "pkg": "com.example.notes", "channel_id": "new_message", "category": "", "sender": "Team", "title": "Team", "body": "Updated doc", "expected_tag": "chat"}
-{"id": "c100", "kind": "noti", "pkg": "com.example.calendar", "channel_id": "reminders", "category": "", "sender": "Calendar", "title": "일정", "body": "10분 후 회의 시작", "expected_tag": "unclassified"}
+{"id": "c100", "kind": "noti", "pkg": "com.example.calendar", "channel_id": "reminders", "category": "", "sender": "Calendar", "title": "일정", "body": "10분 후 회의 시작", "expected_tag": "schedule"}

@@ -96,6 +96,7 @@ public final class SmsReceiver extends BroadcastReceiver {
 
         OutboxStore db = OutboxStore.get(c);
         boolean anyQueued = false;
+        boolean anyUrgent = false;
 
         for (SmsPartAccumulator acc : grouped.values()) {
             String body = acc.body.toString().trim();
@@ -131,11 +132,14 @@ public final class SmsReceiver extends BroadcastReceiver {
                     null);
             if (inserted) {
                 anyQueued = true;
+                if (EventRules.isUrgentEvent("sms", tag)) {
+                    anyUrgent = true;
+                }
             }
         }
 
         if (anyQueued) {
-            SinkDispatcher.onEventQueued(c);
+            SinkDispatcher.onEventQueued(c, anyUrgent);
         }
     }
 }

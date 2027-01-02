@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Naru v2.0 AI Reader SDK & CLI (`naru_read.py`).
+"""Naru v2.1 AI Reader SDK & CLI (`naru_read.py`).
 
 Pure Python 3.10+ stdlib + `cryptography` reader, streaming audio decryptor,
 clusterer, ReDoS-guarded rule manager, and phone_overrides projector.
@@ -11,6 +11,7 @@ import argparse, base64, datetime as dt, hashlib, hmac, json
 import os, re, sqlite3, struct, sys, tempfile, time
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
+from zoneinfo import ZoneInfo
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -34,9 +35,12 @@ KEY_FINGERPRINT_LABEL = b"naru:kfp:v1"
 PHONE_OVERRIDES_ID = "phone_overrides"
 PHONE_OVERRIDES_MAX_ENTRIES = 500
 PHONE_OVERRIDES_MAX_BYTES = 65536
+KIT_VERSION = 4
+SCHEMA_VERSION = 2
 DEFAULT_AGENT_MAX_OUTPUT_BYTES = 65536
 DEFAULT_MAX_CLUSTERS = 50
-DEFAULT_TAGS = ("otp", "payment", "delivery", "chat", "promo", "system", "ignore")
+DEFAULT_TAGS = ("otp", "payment", "delivery", "chat", "call", "email", "schedule", "social", "promo", "system", "ignore")
+_OFFSET_TZ_RE = re.compile(r"^([+-])(\d{2}):?(\d{2})$")
 PROTECTED_IGNORE_PACKAGES = frozenset({
     "com.samsung.android.messaging", "com.google.android.apps.messaging",
     "com.android.mms", "com.android.phone", "com.android.server.telecom",
@@ -327,15 +331,33 @@ def decrypt_audio_file(input_path: Path, output_path: Path, k_enc: bytes) -> int
 def _local_tz() -> dt.tzinfo:
     return dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
 
-def parse_iso_timestamp(value: str) -> dt.datetime:
+def _resolve_tz(tz_spec: str | None) -> dt.tzinfo:
+    if tz_spec is None or not tz_spec.strip():
+        return _local_tz()
+    s = tz_spec.strip()
+    if s.upper() in ("UTC", "Z"):
+        return dt.timezone.utc
+    m = _OFFSET_TZ_RE.match(s)
+    if m:
+        sign = 1 if m.group(1) == "+" else -1
+        hh, mm = int(m.group(2)), int(m.group(3))
+        if hh > 23 or mm > 59:
+            raise NaruValidationError(f"Invalid --tz offset: {tz_spec!r}")
+        return dt.timezone(dt.timedelta(hours=sign * hh, minutes=sign * mm))
+    try:
+        return ZoneInfo(s)
+    except Exception as exc:
+        raise NaruValidationError(f"Invalid --tz timezone: {tz_spec!r}") from exc
+
+def parse_iso_timestamp(value: str, default_tz: dt.tzinfo | None = None) -> dt.datetime:
     s = value.strip()
     if s.endswith(("Z", "z")):
         s = s[:-1] + "+00:00"
     s = _FRAC_SEC_RE.sub(lambda m: "." + (m.group(1)[1:] + "000000")[:6], s, count=1)
     parsed = dt.datetime.fromisoformat(s)
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=_local_tz())
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=(default_tz or _local_tz()))
 
-def parse_time_bound(value: str, is_until: bool = False) -> tuple[str, Any]:
+def parse_time_bound(value: str, is_until: bool = False, target_tz: dt.tzinfo | None = None) -> tuple[str, Any]:
     s = value.strip()
     if DATE_ONLY_PATTERN.match(s):
         try:
@@ -345,7 +367,7 @@ def parse_time_bound(value: str, is_until: bool = False) -> tuple[str, Any]:
     if not _TIME_SEP_RE.search(s):
         raise NaruValidationError(f"Invalid ISO-8601 timestamp: {value!r}")
     try:
-        return ("instant_ms", int(parse_iso_timestamp(s).timestamp() * 1000))
+        return ("instant_ms", int(parse_iso_timestamp(s, target_tz).timestamp() * 1000))
     except ValueError as exc:
         raise NaruValidationError(f"Invalid ISO-8601 timestamp: {value!r}") from exc
 
@@ -360,11 +382,14 @@ def _event_tz(event: dict[str, Any]) -> dt.tzinfo:
             pass
     return _local_tz()
 
-def event_in_range(event: dict[str, Any], since_b: tuple[str, Any] | None, until_b: tuple[str, Any] | None) -> bool:
+def event_in_range(
+    event: dict[str, Any], since_b: tuple[str, Any] | None, until_b: tuple[str, Any] | None,
+    target_tz: dt.tzinfo | None = None,
+) -> bool:
     ts = event.get("ts_ms")
     if not isinstance(ts, int) or isinstance(ts, bool):
         return False
-    tz = _event_tz(event)
+    tz = target_tz if target_tz is not None else _event_tz(event)
     if since_b is not None:
         k, v = since_b
         if ts < (int(dt.datetime(v.year, v.month, v.day, tzinfo=tz).timestamp() * 1000) if k == "date" else v):
@@ -743,8 +768,12 @@ def validate_regex(pattern: str) -> re.Pattern[str]:
             raise NaruValidationError(f"Unsafe regex rejected by timing guard ({elapsed:.3f}s)")
     return compiled
 
-def _cache_db_path() -> Path:
-    return Path.home() / ".cache" / "naru" / "meta.sqlite"
+def _cache_db_path(root: Path | None = None) -> Path:
+    base = Path.home() / ".cache" / "naru"
+    if root is None:
+        return base / "meta.sqlite"
+    root_hash = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
+    return base / f"meta_{root_hash}.sqlite"
 
 def _file_sha8(path: Path) -> str:
     h = hashlib.sha256()
@@ -753,12 +782,12 @@ def _file_sha8(path: Path) -> str:
             h.update(chunk)
     return h.hexdigest()[:8]
 
-def _update_day_cache(jsonl_file: Path, event_count: int, no_cache: bool) -> bool:
+def _update_day_cache(jsonl_file: Path, event_count: int, no_cache: bool, root: Path | None = None) -> bool:
     if no_cache:
         return False
     conn: sqlite3.Connection | None = None
     try:
-        db_path = _cache_db_path()
+        db_path = _cache_db_path() if root is None else _cache_db_path(root)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(db_path), timeout=2.0)
         try:
@@ -785,15 +814,19 @@ def _update_day_cache(jsonl_file: Path, event_count: int, no_cache: bool) -> boo
         if conn is not None:
             conn.close()
 
-def _bound_to_date(bound: tuple[str, Any] | None) -> dt.date | None:
+def _bound_to_date(bound: tuple[str, Any] | None, target_tz: dt.tzinfo | None = None) -> dt.date | None:
     if bound is None:
         return None
-    return bound[1] if bound[0] == "date" else dt.datetime.fromtimestamp(bound[1] / 1000.0, tz=dt.timezone.utc).date()
+    tz = target_tz if target_tz is not None else _local_tz()
+    return bound[1] if bound[0] == "date" else dt.datetime.fromtimestamp(bound[1] / 1000.0, tz=tz).date()
 
-def iter_event_files(root: Path, since_bound: tuple[str, Any] | None = None, until_bound: tuple[str, Any] | None = None) -> list[Path]:
+def iter_event_files(
+    root: Path, since_bound: tuple[str, Any] | None = None,
+    until_bound: tuple[str, Any] | None = None, target_tz: dt.tzinfo | None = None,
+) -> list[Path]:
     if not root.exists():
         return []
-    min_d, max_d = _bound_to_date(since_bound), _bound_to_date(until_bound)
+    min_d, max_d = _bound_to_date(since_bound, target_tz), _bound_to_date(until_bound, target_tz)
     lo, hi = ((min_d - dt.timedelta(days=2)) if min_d else None), ((max_d + dt.timedelta(days=2)) if max_d else None)
     files: list[Path] = []
     for month_dir in sorted(root.iterdir()):
@@ -812,10 +845,28 @@ def iter_event_files(root: Path, since_bound: tuple[str, Any] | None = None, unt
                 files.append(p)
     return files
 
+def _record_skip(skip_stats: dict[str, Any], file_name: str, reason: str) -> None:
+    skip_stats["skipped_lines"] = int(skip_stats.get("skipped_lines", 0)) + 1
+    by_file: dict[str, dict[str, Any]] = skip_stats.setdefault("_by_file", {})
+    rec = by_file.get(file_name)
+    if rec is None:
+        by_file[file_name] = {"file": file_name, "skipped": 1, "reason": reason}
+    else:
+        rec["skipped"] += 1
+        rec["reason"] = reason
+
+def _finalize_skip_stats(skip_stats: dict[str, Any]) -> dict[str, Any]:
+    by_file = skip_stats.pop("_by_file", {})
+    failed = list(by_file.values())[:50]
+    return {"skipped_lines": int(skip_stats.get("skipped_lines", 0)), "failed_files": failed, "ok_lines": int(skip_stats.get("ok_lines", 0))}
+
 def _iter_jsonl_entries(
-    jsonl_path: Path, k_enc: bytes | list[bytes] | None, strict_encrypted: bool = False
+    jsonl_path: Path, k_enc: bytes | list[bytes] | None, strict_encrypted: bool = False,
+    strict: bool = True, skip_stats: dict[str, Any] | None = None,
 ) -> Iterator[tuple[str, str, str, int, dict[str, Any]]]:
     k_encs = _normalize_k_encs(k_enc)
+    fail_fast = strict or strict_encrypted or skip_stats is None
+    fname = jsonl_path.name
     try:
         with jsonl_path.open("r", encoding="utf-8") as fh:
             for line_no, raw_line in enumerate(fh, start=1):
@@ -825,21 +876,46 @@ def _iter_jsonl_entries(
                 try:
                     obj = json.loads(stripped)
                 except json.JSONDecodeError as exc:
-                    raise NaruCryptoError(f"Invalid JSON at {jsonl_path}:{line_no}: {exc}") from exc
-                mode = classify_line(obj)
+                    if fail_fast:
+                        raise NaruCryptoError(f"Invalid JSON at {jsonl_path}:{line_no}: {exc}") from exc
+                    _record_skip(skip_stats, fname, "invalid_json")  # type: ignore[arg-type]
+                    continue
+                try:
+                    mode = classify_line(obj)
+                except NaruCryptoError:
+                    if fail_fast:
+                        raise
+                    _record_skip(skip_stats, fname, "malformed_envelope")  # type: ignore[arg-type]
+                    continue
                 if mode == "encrypted":
                     if not k_encs:
                         raise NaruCryptoError(f"Encrypted line at {jsonl_path}:{line_no} requires valid NARU_KEY")
-                    yield (stripped, mode, str(obj["id"]), int(obj["ts_ms"]), decrypt_line_with_keyring(obj, k_encs))
+                    try:
+                        inner = decrypt_line_with_keyring(obj, k_encs)
+                    except NaruCryptoError:
+                        if fail_fast:
+                            raise
+                        _record_skip(skip_stats, fname, "decrypt_failed")  # type: ignore[arg-type]
+                        continue
+                    if skip_stats is not None:
+                        skip_stats["ok_lines"] = int(skip_stats.get("ok_lines", 0)) + 1
+                    yield (stripped, mode, str(obj["id"]), int(obj["ts_ms"]), inner)
                 else:
                     if strict_encrypted:
                         raise NaruCryptoError(f"Plaintext line rejected under --strict-encrypted at {jsonl_path}:{line_no}")
                     ts_val = obj.get("ts_ms")
                     if not isinstance(ts_val, int) or isinstance(ts_val, bool):
-                        raise NaruCryptoError(f"Plaintext line missing integer ts_ms at {jsonl_path}:{line_no}")
+                        if fail_fast:
+                            raise NaruCryptoError(f"Plaintext line missing integer ts_ms at {jsonl_path}:{line_no}")
+                        _record_skip(skip_stats, fname, "invalid_ts")  # type: ignore[arg-type]
+                        continue
+                    if skip_stats is not None:
+                        skip_stats["ok_lines"] = int(skip_stats.get("ok_lines", 0)) + 1
                     yield (stripped, mode, str(obj.get("id", "")), ts_val, obj)
     except (OSError, UnicodeDecodeError) as exc:
-        raise NaruCryptoError(f"Failed reading {jsonl_path}: {exc}") from exc
+        if fail_fast:
+            raise NaruCryptoError(f"Failed reading {jsonl_path}: {exc}") from exc
+        _record_skip(skip_stats, fname, "read_error")  # type: ignore[arg-type]
 
 def _read_jsonl_entries(jsonl_path: Path, k_enc: bytes | list[bytes] | None, strict_encrypted: bool = False) -> list[tuple[str, str, str, int, dict[str, Any]]]:
     return list(_iter_jsonl_entries(jsonl_path, k_enc, strict_encrypted))
@@ -850,17 +926,25 @@ def read_jsonl_events(jsonl_path: Path, k_enc: bytes | list[bytes] | None, stric
 def _iter_archive_events(
     root: Path, k_enc: bytes | list[bytes] | None, since_bound: tuple[str, Any] | None = None,
     until_bound: tuple[str, Any] | None = None, strict_encrypted: bool = False, no_cache: bool = True,
-) -> tuple[list[tuple[str, dict[str, Any]]], int]:
+    strict: bool = False, target_tz: dt.tzinfo | None = None,
+) -> tuple[list[tuple[str, dict[str, Any]]], int, dict[str, Any]]:
     matched, cache_hits = [], 0
-    for jsonl_file in iter_event_files(root, since_bound, until_bound):
+    skip_stats: dict[str, Any] = {"skipped_lines": 0, "ok_lines": 0, "_by_file": {}}
+    fail_fast = strict or strict_encrypted
+    for jsonl_file in iter_event_files(root, since_bound, until_bound, target_tz):
         file_count = 0
-        for _, _, event_id, _, inner in _iter_jsonl_entries(jsonl_file, k_enc, strict_encrypted):
+        for _, _, event_id, _, inner in _iter_jsonl_entries(
+            jsonl_file, k_enc, strict_encrypted=strict_encrypted, strict=fail_fast, skip_stats=skip_stats,
+        ):
             file_count += 1
-            if event_in_range(inner, since_bound, until_bound):
+            if event_in_range(inner, since_bound, until_bound, target_tz):
                 matched.append((event_id, inner))
-        if _update_day_cache(jsonl_file, file_count, no_cache):
+        if _update_day_cache(jsonl_file, file_count, no_cache, root=root):
             cache_hits += 1
-    return matched, cache_hits
+    summary = _finalize_skip_stats(skip_stats)
+    if summary["ok_lines"] == 0 and summary["skipped_lines"] > 0:
+        raise NaruCryptoError(f"All {summary['skipped_lines']} line(s) failed to decrypt/parse; verify NARU_KEY / NARU_KEYRING")
+    return matched, cache_hits, summary
 
 def rules_file_path(root: Path) -> Path:
     return root / "rules" / "ai_rules.json.naru"
@@ -998,10 +1082,11 @@ def _sender_shape(sender: str | None) -> str:
 
 def _apply_retroactive_streaming(
     root: Path, rules: list[dict[str, Any]], k_enc: bytes | None,
-    k_encs: list[bytes], force_today: bool, dry_run: bool,
+    k_encs: list[bytes], force_today: bool, dry_run: bool, target_tz: dt.tzinfo | None = None,
 ) -> tuple[int, int, int]:
-    event_files = iter_event_files(root)
-    today_name = f"{dt.datetime.now().astimezone().date().isoformat()}.jsonl"
+    tz = target_tz if target_tz is not None else _local_tz()
+    event_files = iter_event_files(root, target_tz=tz)
+    today_name = f"{dt.datetime.now(tz=tz).date().isoformat()}.jsonl"
     if not dry_run and not force_today and any(p.name == today_name for p in event_files):
         raise NaruValidationError(f"Refusing --retroactive on today's event file ({today_name}); pass --force-today to override")
     compiled_rules = [compile_rule(r) for r in rules]
@@ -1012,7 +1097,7 @@ def _apply_retroactive_streaming(
             if not dry_run:
                 fd, tmp_name = tempfile.mkstemp(prefix=f".{jsonl_file.name}.", suffix=".tmp", dir=str(jsonl_file.parent))
                 tmp_path, fout = Path(tmp_name), os.fdopen(fd, "w", encoding="utf-8", newline="\n")
-            for raw_ln, mode, event_id, _, inner in _iter_jsonl_entries(jsonl_file, k_encs if k_encs else k_enc):
+            for raw_ln, mode, event_id, _, inner in _iter_jsonl_entries(jsonl_file, k_encs if k_encs else k_enc, strict=True):
                 if inner.get("kind") not in _EXEMPT_RULE_KINDS:
                     tag_dev, tag_eff, tag_src = resolve_event_tag(inner, compiled_rules)
                     matched += 1 if tag_src != "tag_device" else 0
@@ -1067,16 +1152,19 @@ def _emit_error(exc: NaruError, agent: bool) -> None:
 
 def _build_schema_registry() -> dict[str, Any]:
     return {
-        "schema_version": 2, "contract_version": 1, "tags": list(DEFAULT_TAGS), "tag_regex": TAG_PATTERN.pattern,
+        "schema_version": SCHEMA_VERSION, "kit_version": KIT_VERSION, "contract_version": 1,
+        "tags": list(DEFAULT_TAGS), "tag_regex": TAG_PATTERN.pattern,
+        "custom_tag_boundary": "Built-in tags are universal defaults; custom tags match tag_regex and live in user/AI rules only.",
         "protected_ignore_packages": sorted(PROTECTED_IGNORE_PACKAGES), "specificity_precedence": list(SPECIFICITY_ORDER),
         "phone_overrides": {"id": PHONE_OVERRIDES_ID, "max_entries": PHONE_OVERRIDES_MAX_ENTRIES, "max_bytes": PHONE_OVERRIDES_MAX_BYTES, "write_mode": "r+b_in_place"},
+        "meta_file": "_meta.json",
         "error_codes": ["KEY_ERROR", "CRYPTO_ERROR", "VALIDATION_ERROR", "NARU_ERROR"],
         "commands": {
-            "query": ["root", "since", "until", "tag", "app", "kind", "limit", "cursor", "fields", "max-body-chars", "max-output-bytes", "no-rules", "no-cache", "strict-encrypted", "json", "agent"],
-            "cluster": ["root", "tag", "since", "until", "max-clusters", "max-output-bytes", "no-rules", "no-cache", "strict-encrypted", "json", "agent"],
-            "pending-feedback": ["root", "since", "strict-encrypted", "no-cache", "json", "agent"],
-            "add-rule": ["root", "tag", "pkg", "channel", "sender", "contains", "pattern", "feedback-id", "dry-run", "retroactive", "force-today", "approve-ignore", "agent"],
-            "apply-rules": ["root", "batch", "dry-run", "retroactive", "force-today", "approve-ignore", "agent"],
+            "query": ["root", "since", "until", "tz", "tag", "app", "kind", "limit", "cursor", "fields", "max-body-chars", "max-output-bytes", "no-rules", "no-cache", "strict", "strict-encrypted", "json", "agent"],
+            "cluster": ["root", "tag", "since", "until", "tz", "max-clusters", "max-output-bytes", "no-rules", "no-cache", "strict", "strict-encrypted", "json", "agent"],
+            "pending-feedback": ["root", "since", "tz", "strict", "strict-encrypted", "no-cache", "json", "agent"],
+            "add-rule": ["root", "tag", "pkg", "channel", "sender", "contains", "pattern", "feedback-id", "tz", "dry-run", "retroactive", "force-today", "approve-ignore", "agent"],
+            "apply-rules": ["root", "batch", "tz", "dry-run", "retroactive", "force-today", "approve-ignore", "agent"],
             "list-rules": ["root", "json", "agent"], "delete-rule": ["root", "id", "dry-run", "approve-ignore", "agent"],
             "doctor": ["root", "no-cache", "agent"], "decrypt-audio": ["input", "output", "agent"],
         },
@@ -1111,8 +1199,9 @@ def _parse_cursor(cursor: str | None) -> tuple[int, str] | None:
 
 def cmd_query(args: argparse.Namespace) -> int:
     root, k_encs = Path(args.root), [item[1] for item in resolve_keyring(args.key)]
-    since_b = parse_time_bound(args.since, is_until=False) if args.since else None
-    until_b = parse_time_bound(args.until, is_until=True) if args.until else None
+    target_tz = _resolve_tz(getattr(args, "tz", None)) if getattr(args, "tz", None) else None
+    since_b = parse_time_bound(args.since, is_until=False, target_tz=target_tz) if args.since else None
+    until_b = parse_time_bound(args.until, is_until=True, target_tz=target_tz) if args.until else None
     cursor_val = _parse_cursor(args.cursor)
     fields = [f.strip() for f in args.fields.split(",") if f.strip()] if args.fields else None
     agent = _is_agent(args)
@@ -1120,7 +1209,10 @@ def cmd_query(args: argparse.Namespace) -> int:
         raise NaruValidationError("--limit must be >= 0")
     rulebook = load_rulebook(root, k_encs) if (not args.no_rules and rules_file_path(root).is_file()) else {}
     compiled_rules, applied_fb = [compile_rule(r) for r in rulebook.get("rules", [])], {str(x) for x in rulebook.get("applied_feedback_ids", [])}
-    raw_events, cache_hits = _iter_archive_events(root, k_encs, since_b, until_b, args.strict_encrypted, args.no_cache)
+    raw_events, cache_hits, skip_info = _iter_archive_events(
+        root, k_encs, since_b, until_b, args.strict_encrypted, args.no_cache,
+        strict=bool(getattr(args, "strict", False)), target_tz=target_tz,
+    )
     results, needle, fb_cnt, uncl_cnt = [], (args.app.lower() if args.app else ""), 0, 0
     for event_id, inner in raw_events:
         view = _event_view(event_id, inner)
@@ -1147,10 +1239,15 @@ def cmd_query(args: argparse.Namespace) -> int:
     next_cursor = f"{last_raw['ts_ms']}:{last_raw.get('id', '')}" if (truncated and last_raw is not None) else None
     hint = f"Read AGENTS.md to auto-classify ({uncl_cnt} unclassified, {fb_cnt} feedback waiting): run cluster --tag unclassified --agent" if (not args.no_rules and ((not compiled_rules and (uncl_cnt > 0 or fb_cnt > 0)) or fb_cnt > 0 or uncl_cnt >= 10)) else None
     if agent:
-        st = {"count": len(emitted), "total_matched": total_matched, "bytes": used_bytes, "cache_hits": cache_hits}
+        st = {
+            "count": len(emitted), "total_matched": total_matched, "bytes": used_bytes, "cache_hits": cache_hits,
+            "skipped_lines": skip_info["skipped_lines"], "failed_files": skip_info["failed_files"],
+        }
         if hint: st["hint"] = hint
         _emit_agent_ok(emitted, next_cursor=next_cursor, truncated=truncated, stats=st)
         return EXIT_OK
+    if skip_info["skipped_lines"] > 0:
+        sys.stderr.write(f"[naru] skipped {skip_info['skipped_lines']} line(s) across {len(skip_info['failed_files'])} file(s); run doctor --agent\n")
     if hint: sys.stderr.write(f"[naru] {hint}\n")
     for out_obj in emitted:
         preview = f"{out_obj.get('title') or ''}: {out_obj.get('body') or ''}".strip(": ")
@@ -1159,13 +1256,17 @@ def cmd_query(args: argparse.Namespace) -> int:
 
 def cmd_cluster(args: argparse.Namespace) -> int:
     root, k_encs = Path(args.root), [item[1] for item in resolve_keyring(args.key)]
-    since_b = parse_time_bound(args.since, is_until=False) if args.since else None
-    until_b = parse_time_bound(args.until, is_until=True) if args.until else None
+    target_tz = _resolve_tz(getattr(args, "tz", None)) if getattr(args, "tz", None) else None
+    since_b = parse_time_bound(args.since, is_until=False, target_tz=target_tz) if args.since else None
+    until_b = parse_time_bound(args.until, is_until=True, target_tz=target_tz) if args.until else None
     agent = _is_agent(args)
     rulebook = load_rulebook(root, k_encs) if rules_file_path(root).is_file() else {"rules": [], "applied_feedback_ids": []}
     compiled_rules = [] if args.no_rules else [compile_rule(r) for r in rulebook.get("rules", [])]
     applied_fb = {str(x) for x in rulebook.get("applied_feedback_ids", [])}
-    raw_events, cache_hits = _iter_archive_events(root, k_encs, since_b, until_b, args.strict_encrypted, args.no_cache)
+    raw_events, cache_hits, skip_info = _iter_archive_events(
+        root, k_encs, since_b, until_b, args.strict_encrypted, args.no_cache,
+        strict=bool(getattr(args, "strict", False)), target_tz=target_tz,
+    )
     fb_by_pc: dict[tuple[str, str], list[str]] = {}
     clusters: dict[tuple[str, str, str], dict[str, Any]] = {}
     for event_id, inner in raw_events:
@@ -1198,8 +1299,13 @@ def cmd_cluster(args: argparse.Namespace) -> int:
         digest_list, lim_trunc = digest_list[: args.max_clusters], True
     emitted, used_bytes, byte_trunc, _ = _cap_by_bytes(digest_list, _resolve_output_bounds(args, agent))
     if agent:
-        _emit_agent_ok(emitted, truncated=(lim_trunc or byte_trunc), stats={"clusters": len(emitted), "total_clusters": total_clusters, "bytes": used_bytes, "cache_hits": cache_hits})
+        _emit_agent_ok(emitted, truncated=(lim_trunc or byte_trunc), stats={
+            "clusters": len(emitted), "total_clusters": total_clusters, "bytes": used_bytes, "cache_hits": cache_hits,
+            "skipped_lines": skip_info["skipped_lines"], "failed_files": skip_info["failed_files"],
+        })
         return EXIT_OK
+    if skip_info["skipped_lines"] > 0:
+        sys.stderr.write(f"[naru] skipped {skip_info['skipped_lines']} line(s) across {len(skip_info['failed_files'])} file(s); run doctor --agent\n")
     for item in emitted:
         sys.stdout.write(one_line_json(item) + "\n" if args.json else f"{item['count']:4d} | {item['pkg']}|{item['channel_id']}|{item['sender_shape']} [{item['suggested_scope']}] {item['sample_titles'][:1]}\n")
     return EXIT_OK
@@ -1217,14 +1323,23 @@ def cmd_decrypt_audio(args: argparse.Namespace) -> int:
 
 def cmd_pending_feedback(args: argparse.Namespace) -> int:
     root, k_encs = Path(args.root), [item[1] for item in resolve_keyring(args.key)]
-    since_b = parse_time_bound(args.since, is_until=False) if args.since else None
+    target_tz = _resolve_tz(getattr(args, "tz", None)) if getattr(args, "tz", None) else None
+    since_b = parse_time_bound(args.since, is_until=False, target_tz=target_tz) if args.since else None
     applied = {str(x) for x in (load_rulebook(root, k_encs) if rules_file_path(root).is_file() else {}).get("applied_feedback_ids", [])}
-    raw_events, cache_hits = _iter_archive_events(root, k_encs, since_b, None, args.strict_encrypted, args.no_cache)
+    raw_events, cache_hits, skip_info = _iter_archive_events(
+        root, k_encs, since_b, None, args.strict_encrypted, args.no_cache,
+        strict=bool(getattr(args, "strict", False)), target_tz=target_tz,
+    )
     pending = [_event_view(eid, inner) for eid, inner in raw_events if inner.get("kind") == "tag_feedback" and (not eid or eid not in applied)]
     pending.sort(key=lambda e: int(e.get("ts_ms", 0)))
     if _is_agent(args):
-        _emit_agent_ok(pending, stats={"count": len(pending), "cache_hits": cache_hits})
+        _emit_agent_ok(pending, stats={
+            "count": len(pending), "cache_hits": cache_hits,
+            "skipped_lines": skip_info["skipped_lines"], "failed_files": skip_info["failed_files"],
+        })
         return EXIT_OK
+    if skip_info["skipped_lines"] > 0:
+        sys.stderr.write(f"[naru] skipped {skip_info['skipped_lines']} line(s) across {len(skip_info['failed_files'])} file(s); run doctor --agent\n")
     for ev in pending:
         if args.json:
             sys.stdout.write(one_line_json(ev) + "\n")
@@ -1269,7 +1384,8 @@ def _upsert_rules(root: Path, specs: list[dict[str, Any]], args: argparse.Namesp
             by_id[rule["id"]] = len(existing)
             existing.append(rule)
             added += 1
-    matched, updated, updated_files = _apply_retroactive_streaming(root, existing, k_enc, k_encs, args.force_today, args.dry_run) if (args.dry_run or args.retroactive) else (0, 0, 0)
+    target_tz = _resolve_tz(getattr(args, "tz", None)) if getattr(args, "tz", None) else None
+    matched, updated, updated_files = _apply_retroactive_streaming(root, existing, k_enc, k_encs, args.force_today, args.dry_run, target_tz) if (args.dry_run or args.retroactive) else (0, 0, 0)
     if args.dry_run:
         return {"dry_run": True, "rules_added": added, "rules_deduplicated": dedup, "rule": built[0] if len(built) == 1 else None, "rule_ids": [r["id"] for r in built], "matched_events": matched, "would_update_events": updated}
     assert k_enc is not None and k_mac is not None
@@ -1333,6 +1449,37 @@ def cmd_delete_rule(args: argparse.Namespace) -> int:
     proj = project_phone_overrides(root, remaining, k_enc, k_encs, args.approve_ignore)
     return _emit_summary(args, {"dry_run": False, "deleted_id": target_id, "remaining_rules": len(remaining), "rules_path": str(saved_path), "phone_overrides": proj})
 
+def _probe_sample_decrypt(files: list[Path], k_encs: list[bytes], max_lines: int = 5) -> dict[str, Any]:
+    if not files:
+        return {"checked": 0, "ok": 0, "failed": 0, "status": "no_events"}
+    if not k_encs:
+        return {"checked": 0, "ok": 0, "failed": 0, "status": "no_key"}
+    checked = ok = failed = 0
+    for fpath in reversed(files[-2:]):
+        if checked >= max_lines:
+            break
+        try:
+            with fpath.open("r", encoding="utf-8") as fh:
+                for raw in fh:
+                    if checked >= max_lines:
+                        break
+                    s = raw.strip()
+                    if not s:
+                        continue
+                    checked += 1
+                    try:
+                        obj = json.loads(s)
+                        if classify_line(obj) == "encrypted":
+                            decrypt_line_with_keyring(obj, k_encs)
+                        ok += 1
+                    except Exception:
+                        failed += 1
+        except (OSError, UnicodeDecodeError):
+            checked += 1
+            failed += 1
+    status = "no_events" if checked == 0 else ("ok" if failed == 0 else ("failed" if ok == 0 else "partial"))
+    return {"checked": checked, "ok": ok, "failed": failed, "status": status}
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     root, keyring, key_valid, kfp, key_err = Path(args.root), [], False, None, None
     try:
@@ -1357,10 +1504,25 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 po_status.update({"valid": True, "rev": po_inner.get("rev"), "entry_count": len(po_inner.get("entries", [])) if isinstance(po_inner.get("entries"), list) else 0})
         except Exception as exc:
             po_status["error"] = str(exc)
-    files, cache_path = iter_event_files(root), _cache_db_path()
-    next_actions = ["Read AGENTS.md for Naru's 3-step self-improvement loop", "Run: python tools/naru_read.py cluster --root <archive> --tag unclassified --agent"] if (key_valid and (not r_path.is_file() or (rule_count or 0) == 0)) else []
+    files, cache_path = iter_event_files(root), _cache_db_path(root)
+    sample_decrypt = _probe_sample_decrypt(files, k_encs, max_lines=5)
+    meta_path, meta_info = root / "_meta.json", None
+    if meta_path.is_file():
+        try:
+            parsed_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(parsed_meta, dict):
+                meta_info = {k: parsed_meta.get(k) for k in ("format_version", "kit_version", "connector", "kfp", "updated_ms")}
+        except Exception:
+            meta_info = {"error": "invalid_json"}
+    next_actions: list[str] = []
+    if sample_decrypt["status"] in ("failed", "partial"):
+        next_actions.append("Verify NARU_KEY / NARU_KEYRING for recent event archive")
+    if key_valid and (not r_path.is_file() or (rule_count or 0) == 0):
+        next_actions.extend(["Read AGENTS.md for Naru's 3-step self-improvement loop", "Run: python tools/naru_read.py cluster --root <archive> --tag unclassified --agent"])
     report = {
-        "root": str(root), "key_valid": key_valid, "kfp": kfp, "keyring_count": len(keyring), "key_error": key_err,
+        "root": str(root), "kit_version": KIT_VERSION, "schema_version": SCHEMA_VERSION,
+        "key_valid": key_valid, "kfp": kfp, "keyring_count": len(keyring), "key_error": key_err,
+        "sample_decrypt": sample_decrypt, "meta": meta_info,
         "rules_exists": r_path.is_file(), "rule_count": rule_count, "rules_error": rules_err,
         "phone_overrides": po_status, "archive_days": len(files),
         "oldest_day": files[0].stem if files else None, "newest_day": files[-1].stem if files else None,
@@ -1371,7 +1533,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         _emit_agent_ok(report)
         return EXIT_OK
     sys.stdout.write(
-        f"root            : {report['root']}\nkey_valid       : {key_valid} (kfp={kfp}, keyring={len(keyring)})\n"
+        f"root            : {report['root']}\nversion         : kit/{KIT_VERSION} schema/{SCHEMA_VERSION}\n"
+        f"key_valid       : {key_valid} (kfp={kfp}, keyring={len(keyring)})\n"
+        f"sample_decrypt  : {sample_decrypt['status']} (ok={sample_decrypt['ok']}/{sample_decrypt['checked']}, failed={sample_decrypt['failed']})\n"
         f"rules           : exists={report['rules_exists']} count={rule_count}\n"
         f"phone_overrides : exists={po_status['exists']} valid={po_status['valid']} rev={po_status['rev']} entries={po_status['entry_count']} bytes={po_status['bytes']}\n"
         f"archive_days    : {len(files)} ({report['oldest_day']} .. {report['newest_day']})\n"
@@ -1381,9 +1545,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="naru_read.py", description="Naru v2.0 AI Reader SDK & encrypted archive CLI")
+    parser = argparse.ArgumentParser(prog="naru_read.py", description="Naru v2.1 AI Reader SDK & encrypted archive CLI")
     parser.add_argument("--agent", action="store_true", help="Emit JSON envelope on stdout/stderr")
     parser.add_argument("--schema", action="store_true", help="Print static JSON schema registry and exit")
+    parser.add_argument("--version", action="store_true", help="Print kit/schema version and exit")
     sub = parser.add_subparsers(dest="command", required=False)
     pq, pc = sub.add_parser("query", help="Query events"), sub.add_parser("cluster", help="Cluster events")
     pd, pf = sub.add_parser("decrypt-audio", help="Decrypt .m4a.naru"), sub.add_parser("pending-feedback", help="List tag_feedback")
@@ -1412,7 +1577,8 @@ def build_parser() -> argparse.ArgumentParser:
     px.add_argument("--approve-ignore", action="store_true")
     for p in (pq, pc, pf, pr, pa, pl, px, po):
         p.add_argument("--root", default=".")
-    for p in (pq, pc, pf): p.add_argument("--since", default=None); p.add_argument("--json", action="store_true"); p.add_argument("--strict-encrypted", action="store_true")
+    for p in (pq, pc, pf): p.add_argument("--since", default=None); p.add_argument("--json", action="store_true"); p.add_argument("--strict", action="store_true"); p.add_argument("--strict-encrypted", action="store_true")
+    for p in (pq, pc, pf, pr, pa): p.add_argument("--tz", default=None)
     for p in (pq, pc, pf, po): p.add_argument("--no-cache", action="store_true")
     for p in (pr, pa):
         for flag in ("--dry-run", "--retroactive", "--force-today", "--approve-ignore"): p.add_argument(flag, action="store_true")
@@ -1423,6 +1589,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     agent = _is_agent(args)
+    if args.version:
+        info = {"kit_version": KIT_VERSION, "schema_version": SCHEMA_VERSION, "contract_version": 1}
+        _emit_agent_ok(info) if agent else sys.stdout.write(f"naru_read.py kit/{KIT_VERSION} schema/{SCHEMA_VERSION}\n")
+        return EXIT_OK
     if args.schema:
         schema = _build_schema_registry()
         _emit_agent_ok(schema) if agent else sys.stdout.write(one_line_json(schema) + "\n")

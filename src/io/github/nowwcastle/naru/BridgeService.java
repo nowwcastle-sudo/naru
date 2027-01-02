@@ -20,7 +20,11 @@ import java.util.concurrent.RejectedExecutionException;
 public final class BridgeService extends Service {
 
     private static final String CHANNEL_ID = "naru_bridge_status";
+    private static final String ALERT_CHANNEL_ID = "naru_health_alerts";
     private static final int NOTICE_ID = 2001;
+    private static final int ALERT_NOTICE_ID = 2002;
+    private static final long STALE_CLOUD_MS = 16L * 3600_000L;
+    private static final long ALERT_COOLDOWN_MS = 12L * 3600_000L;
     private static final long REFRESH_MIN_INTERVAL_MS = 3_000L;
 
     private static final Object REFRESH_LOCK = new Object();
@@ -110,7 +114,74 @@ public final class BridgeService extends Service {
         NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(NOTICE_ID, buildNotification(app));
+            maybePostHealthAlert(app, nm);
         }
+    }
+
+    private static void maybePostHealthAlert(Context c, NotificationManager nm) {
+        if (!Config.enabled(c)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if ((now - Config.lastHealthAlertNotiMs(c)) < ALERT_COOLDOWN_MS) {
+            return;
+        }
+        String alertMsg = buildAlertMessage(c, now);
+        if (alertMsg == null) {
+            return;
+        }
+        NotificationChannel ch = new NotificationChannel(
+                ALERT_CHANNEL_ID, "Naru Health Alerts", NotificationManager.IMPORTANCE_HIGH);
+        ch.setDescription("Token expiry, stale sync, or revoked permission alerts");
+        nm.createNotificationChannel(ch);
+        PendingIntent pi = PendingIntent.getActivity(
+                c, 1, new Intent(c, MainActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification alert = new Notification.Builder(c, ALERT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle(c.getString(R.string.app_name) + " 점검 필요")
+                .setContentText(alertMsg)
+                .setStyle(new Notification.BigTextStyle().bigText(alertMsg))
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build();
+        nm.notify(ALERT_NOTICE_ID, alert);
+        Config.setLastHealthAlertNotiMs(c, now);
+    }
+
+    private static String buildAlertMessage(Context c, long now) {
+        if (Config.driveActive(c)) {
+            String ec = Config.lastDriveErrorCode(c);
+            if (Config.driveErrorStreak(c) > 0 && (Config.ERR_AUTH_401.equals(ec) || Config.ERR_SCOPE_403_404.equals(ec))) {
+                return "Google Drive 재로그인이 필요합니다 (" + ec + ").";
+            }
+        }
+        if (Config.onedriveActive(c)) {
+            String ec = Config.onedriveErrorCode(c);
+            if (Config.onedriveErrorStreak(c) > 0 && (Config.ERR_AUTH_401.equals(ec) || Config.ERR_SCOPE_403_404.equals(ec))) {
+                return "OneDrive 재로그인이 필요합니다 (" + ec + ").";
+            }
+        }
+        if (Config.webdavActive(c)) {
+            String ec = Config.webdavErrorCode(c);
+            if (Config.webdavErrorStreak(c) > 0 && (Config.ERR_AUTH_401.equals(ec) || Config.ERR_SCOPE_403_404.equals(ec))) {
+                return "NAS/WebDAV 인증 확인이 필요합니다 (" + ec + ").";
+            }
+        }
+        OutboxStore db = OutboxStore.get(c);
+        if (Config.driveActive(c) && db.pendingEventsCount(OutboxStore.SINK_GDRIVE) > 0
+                && Config.lastDriveOkMs(c) > 0L && (now - Config.lastDriveOkMs(c)) > STALE_CLOUD_MS) {
+            return "Google Drive 전송이 16시간 이상 지연되었습니다.";
+        }
+        if (Config.onedriveActive(c) && db.pendingEventsCount(OutboxStore.SINK_ONEDRIVE) > 0
+                && Config.lastOneDriveFlushMs(c) > 0L && (now - Config.lastOneDriveFlushMs(c)) > STALE_CLOUD_MS) {
+            return "OneDrive 전송이 16시간 이상 지연되었습니다.";
+        }
+        if (Config.webdavActive(c) && db.pendingEventsCount(OutboxStore.SINK_WEBDAV) > 0
+                && Config.lastWebdavFlushMs(c) > 0L && (now - Config.lastWebdavFlushMs(c)) > STALE_CLOUD_MS) {
+            return "NAS/WebDAV 전송이 16시간 이상 지연되었습니다.";
+        }
+        return null;
     }
 
     @Override
@@ -220,6 +291,22 @@ public final class BridgeService extends Service {
             sb.append("Drive 미연결");
         }
 
+        if (Config.onedriveActive(c)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("OneDrive 활성 (대기 ").append(db.pendingEventsCount(OutboxStore.SINK_ONEDRIVE)).append("건");
+            if (Config.onedriveErrorStreak(c) > 0) {
+                sb.append(", 오류 ").append(Config.onedriveErrorCode(c));
+            }
+            sb.append(')');
+        }
+        if (Config.webdavActive(c)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("WebDAV 활성 (대기 ").append(db.pendingEventsCount(OutboxStore.SINK_WEBDAV)).append("건");
+            if (Config.webdavErrorStreak(c) > 0) {
+                sb.append(", 오류 ").append(Config.webdavErrorCode(c));
+            }
+            sb.append(')');
+        }
         if (Config.webhookActive(c)) {
             sb.append(" · Webhook 활성 (대기 ")
                     .append(db.pendingEventsCount(OutboxStore.SINK_WEBHOOK))

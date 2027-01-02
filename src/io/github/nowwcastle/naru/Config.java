@@ -103,6 +103,15 @@ public final class Config {
     private static final String K_WD_KIT_VER = "webdav_kit_version";
     private static final String K_LAST_WD_FLUSH_MS = "last_webdav_flush_ms";
     private static final String K_WD_LAST_OVR_MS = "webdav_last_ovr_ms";
+    private static final String K_OD_ERR_CODE = "onedrive_last_err_code";
+    private static final String K_OD_ERR_MSG = "onedrive_last_err_msg";
+    private static final String K_OD_ERR_MS = "onedrive_last_err_ms";
+    private static final String K_OD_ERR_STREAK = "onedrive_err_streak";
+    private static final String K_WD_ERR_CODE = "webdav_last_err_code";
+    private static final String K_WD_ERR_MSG = "webdav_last_err_msg";
+    private static final String K_WD_ERR_MS = "webdav_last_err_ms";
+    private static final String K_WD_ERR_STREAK = "webdav_err_streak";
+    private static final String K_LAST_ALERT_NOTI_MS = "last_health_alert_noti_ms";
 
     public static final String PKCE_PROVIDER_GOOGLE = "google";
     public static final String PKCE_PROVIDER_ONEDRIVE = "onedrive";
@@ -666,6 +675,68 @@ public final class Config {
                 .apply();
     }
 
+    public static void recordOneDriveSuccess(Context c, long tsMs) {
+        prefs(c).edit()
+                .putLong(K_LAST_OD_FLUSH_MS, Math.max(0L, tsMs))
+                .putString(K_OD_ERR_CODE, ERR_NONE)
+                .putString(K_OD_ERR_MSG, "")
+                .putInt(K_OD_ERR_STREAK, 0)
+                .apply();
+    }
+
+    public static void recordOneDriveError(Context c, String code, String msg, long tsMs) {
+        SharedPreferences p = prefs(c);
+        p.edit()
+                .putString(K_OD_ERR_CODE, normalizeDriveErrorCode(code))
+                .putString(K_OD_ERR_MSG, sanitizeErrorMsg(msg))
+                .putLong(K_OD_ERR_MS, Math.max(0L, tsMs))
+                .putInt(K_OD_ERR_STREAK, Math.max(0, p.getInt(K_OD_ERR_STREAK, 0)) + 1)
+                .apply();
+    }
+
+    public static String onedriveErrorCode(Context c) {
+        return prefs(c).getString(K_OD_ERR_CODE, ERR_NONE);
+    }
+
+    public static int onedriveErrorStreak(Context c) {
+        return Math.max(0, prefs(c).getInt(K_OD_ERR_STREAK, 0));
+    }
+
+    public static void recordWebdavSuccess(Context c, long tsMs) {
+        prefs(c).edit()
+                .putLong(K_LAST_WD_FLUSH_MS, Math.max(0L, tsMs))
+                .putString(K_WD_ERR_CODE, ERR_NONE)
+                .putString(K_WD_ERR_MSG, "")
+                .putInt(K_WD_ERR_STREAK, 0)
+                .apply();
+    }
+
+    public static void recordWebdavError(Context c, String code, String msg, long tsMs) {
+        SharedPreferences p = prefs(c);
+        p.edit()
+                .putString(K_WD_ERR_CODE, normalizeDriveErrorCode(code))
+                .putString(K_WD_ERR_MSG, sanitizeErrorMsg(msg))
+                .putLong(K_WD_ERR_MS, Math.max(0L, tsMs))
+                .putInt(K_WD_ERR_STREAK, Math.max(0, p.getInt(K_WD_ERR_STREAK, 0)) + 1)
+                .apply();
+    }
+
+    public static String webdavErrorCode(Context c) {
+        return prefs(c).getString(K_WD_ERR_CODE, ERR_NONE);
+    }
+
+    public static int webdavErrorStreak(Context c) {
+        return Math.max(0, prefs(c).getInt(K_WD_ERR_STREAK, 0));
+    }
+
+    public static long lastHealthAlertNotiMs(Context c) {
+        return prefs(c).getLong(K_LAST_ALERT_NOTI_MS, 0L);
+    }
+
+    public static void setLastHealthAlertNotiMs(Context c, long tsMs) {
+        prefs(c).edit().putLong(K_LAST_ALERT_NOTI_MS, Math.max(0L, tsMs)).apply();
+    }
+
     private static String normalizeDriveErrorCode(String code) {
         if (ERR_AUTH_401.equals(code)
                 || ERR_SCOPE_403_404.equals(code)
@@ -1028,6 +1099,14 @@ public final class Config {
         m.put("lastDriveErrorMsg", lastDriveErrorMsg(c));
         m.put("lastDriveErrorMs", Long.valueOf(lastDriveErrorMs(c)));
         m.put("driveErrorStreak", Integer.valueOf(driveErrorStreak(c)));
+        m.put("onedrivePending", Integer.valueOf(store.pendingEventsCount(OutboxStore.SINK_ONEDRIVE)));
+        m.put("onedriveErrorCode", onedriveErrorCode(c));
+        m.put("onedriveErrorStreak", Integer.valueOf(onedriveErrorStreak(c)));
+        m.put("lastOneDriveOkMs", Long.valueOf(lastOneDriveFlushMs(c)));
+        m.put("webdavPending", Integer.valueOf(store.pendingEventsCount(OutboxStore.SINK_WEBDAV)));
+        m.put("webdavErrorCode", webdavErrorCode(c));
+        m.put("webdavErrorStreak", Integer.valueOf(webdavErrorStreak(c)));
+        m.put("lastWebdavOkMs", Long.valueOf(lastWebdavFlushMs(c)));
         m.put("overridesStatus", overridesStatus(c));
         m.put("overridesRev", Long.valueOf(overridesRev(c)));
         m.put("lastOverridesCheckMs", Long.valueOf(lastOverridesCheckMs(c)));

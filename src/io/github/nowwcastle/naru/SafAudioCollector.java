@@ -9,16 +9,22 @@ import android.provider.DocumentsContract;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Pure SAF (Storage Access Framework) audio collector.
  * Recursively enumerates a user-selected document tree without MANAGE_EXTERNAL_STORAGE,
- * registering new files (mtime >= audio_since_ms and stable >= 60s) into OutboxStore.
+ * registering new files (mtime >= audio_since_ms and stable across 2 scans >= 60s) into OutboxStore.
  */
 public final class SafAudioCollector {
 
     private static final int MAX_DEPTH = 8;
     private static final int MAX_DIRS = 200;
+    private static final int MAX_ENTRIES = 512;
+    private static final int MAX_STABLE_CACHE = 512;
+    private static final long SECOND_SCAN_DELAY_MS = 10_000L;
+    private static final ConcurrentHashMap<String, long[]> SEEN_SNAPSHOT =
+            new ConcurrentHashMap<String, long[]>();
 
     private static final String[] CHILD_PROJECTION = new String[]{
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -125,8 +131,9 @@ public final class SafAudioCollector {
         ArrayDeque<DirNode> queue = new ArrayDeque<DirNode>();
         queue.add(new DirNode(rootDocId, "", 0));
         int visitedDirs = 0;
+        int visitedEntries = 0;
 
-        while (!queue.isEmpty() && visitedDirs < MAX_DIRS) {
+        while (!queue.isEmpty() && visitedDirs < MAX_DIRS && visitedEntries < MAX_ENTRIES) {
             DirNode dir = queue.removeFirst();
             visitedDirs++;
             Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dir.docId);
@@ -136,12 +143,14 @@ public final class SafAudioCollector {
                 if (cursor == null) {
                     continue;
                 }
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && visitedEntries < MAX_ENTRIES) {
+                    visitedEntries++;
                     String childId = cursor.getString(0);
                     String name = cursor.getString(1);
                     String mime = cursor.getString(2);
                     long size = cursor.isNull(3) ? 0L : cursor.getLong(3);
-                    long mtimeMs = cursor.isNull(4) ? 0L : cursor.getLong(4);
+                    long rawMtime = cursor.isNull(4) ? 0L : cursor.getLong(4);
+                    long mtimeMs = rawMtime > 0L ? EventRules.timestamp(rawMtime, 0L) : 0L;
 
                     if (childId == null || name == null || name.isEmpty() || name.startsWith(".")) {
                         continue;
@@ -172,9 +181,22 @@ public final class SafAudioCollector {
                     }
 
                     Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId);
+                    String uriStr = docUri.toString();
+                    long[] prev = SEEN_SNAPSHOT.get(uriStr);
+                    if (prev == null || prev[0] != size || prev[1] != mtimeMs) {
+                        if (SEEN_SNAPSHOT.size() >= MAX_STABLE_CACHE) {
+                            SEEN_SNAPSHOT.clear();
+                        }
+                        SEEN_SNAPSHOT.put(uriStr, new long[]{size, mtimeMs});
+                        long recheckAt = now + SECOND_SCAN_DELAY_MS;
+                        if (nextStableAtMs < 0L || recheckAt < nextStableAtMs) {
+                            nextStableAtMs = recheckAt;
+                        }
+                        continue;
+                    }
                     String month = DriveRules.monthKey(mtimeMs);
                     candidates.add(new OutboxStore.AudioCandidate(
-                            docUri.toString(), relPath, size, mtimeMs, month));
+                            uriStr, relPath, size, mtimeMs, month));
                 }
             } catch (SecurityException ignored) {
                 break;
@@ -202,7 +224,8 @@ public final class SafAudioCollector {
             if (cursor != null && cursor.moveToFirst()) {
                 String name = cursor.getString(0);
                 long size = cursor.isNull(1) ? 0L : cursor.getLong(1);
-                long mtimeMs = cursor.isNull(2) ? 0L : cursor.getLong(2);
+                long rawMtime = cursor.isNull(2) ? 0L : cursor.getLong(2);
+                long mtimeMs = rawMtime > 0L ? EventRules.timestamp(rawMtime, 0L) : 0L;
                 return new DocMeta(name == null ? "" : name, size, mtimeMs);
             }
         } catch (Exception ignored) {

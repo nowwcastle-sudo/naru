@@ -77,6 +77,21 @@ public final class WebDavAndOneDriveTest {
                 if ("HEAD".equals(method)) {
                     return new MockResp(store.containsKey(target) ? 200 : 404, "text/plain", new byte[0]);
                 }
+                if ("MOVE".equals(method)) {
+                    String dest = headers.get("destination");
+                    byte[] data = store.remove(target);
+                    if (dest != null && data != null) {
+                        int pathStart = dest.indexOf("/dav/");
+                        String destPath = pathStart >= 0 ? dest.substring(pathStart) : dest;
+                        store.put(destPath, data);
+                        return new MockResp(204, "text/plain", new byte[0]);
+                    }
+                    return new MockResp(404, "text/plain", new byte[0]);
+                }
+                if ("DELETE".equals(method)) {
+                    store.remove(target);
+                    return new MockResp(204, "text/plain", new byte[0]);
+                }
                 if ("OPTIONS".equals(method)) {
                     return new MockResp(200, "text/plain", new byte[0]);
                 }
@@ -96,6 +111,11 @@ public final class WebDavAndOneDriveTest {
             client.putBytes(fileUrl, "application/x-ndjson", payload, auth);
             assert client.headExists(fileUrl, auth);
             assert new String(client.getBytes(fileUrl, auth), StandardCharsets.UTF_8).equals("{\"v\":1}\n");
+
+            // Atomic MOVE replace test
+            byte[] v2Payload = "{\"v\":2}\n".getBytes(StandardCharsets.UTF_8);
+            client.putBytesAtomic(fileUrl, "application/x-ndjson", v2Payload, auth);
+            assert new String(client.getBytes(fileUrl, auth), StandardCharsets.UTF_8).equals("{\"v\":2}\n");
 
             File tmp = File.createTempFile("naru-webdav-test", ".bin");
             try {

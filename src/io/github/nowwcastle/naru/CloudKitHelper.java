@@ -43,6 +43,22 @@ final class CloudKitHelper {
         }
     }
 
+    static byte[] buildMetaJsonBytes(Context c, String connector, int kitVersion) {
+        String kfp = "";
+        try {
+            kfp = PhoneOverridesCodec.keyFingerprint(Config.getKeySet(c));
+        } catch (Exception ignored) {
+            kfp = "";
+        }
+        String json = MiniJson.obj(
+                "format_version", Integer.valueOf(1),
+                "kit_version", Integer.valueOf(kitVersion),
+                "connector", connector == null ? "" : connector,
+                "kfp", kfp,
+                "updated_ms", Long.valueOf(System.currentTimeMillis()));
+        return (json + "\n").getBytes(StandardCharsets.UTF_8);
+    }
+
     static byte[] buildEmptyOverridesStub(Context c) throws IOException {
         try {
             Crypto.KeySet keys = Config.getKeySet(c);
@@ -165,6 +181,13 @@ final class CloudKitHelper {
     static File stageAudioFile(Context c, String sinkId, OutboxStore.AudioUploadRow row, boolean encrypt)
             throws IOException {
         Uri uri = Uri.parse(row.docUri);
+        SafAudioCollector.DocMeta meta = SafAudioCollector.queryDocMeta(c, uri);
+        long now = System.currentTimeMillis();
+        if (meta == null || meta.size <= 0L || meta.mtimeMs <= 0L
+                || (now - meta.mtimeMs) < EventRules.STABLE_AGE_MS
+                || meta.size != row.size || meta.mtimeMs != row.mtimeMs) {
+            throw new DriveException(DriveException.LOCAL, "Audio source changed or still stabilizing", 10_000L);
+        }
         File dir = new File(new File(c.getApplicationContext().getFilesDir(), "audio_staging"), sinkId);
         if (!dir.exists()) {
             dir.mkdirs();

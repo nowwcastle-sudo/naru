@@ -24,7 +24,7 @@ import javax.crypto.AEADBadTagException;
 
 public final class GoogleDriveSink implements StorageSink {
 
-    public static final int KIT_VERSION = 3;
+    public static final int KIT_VERSION = 4;
     private static final long FOLDER_CACHE_TTL_MS = 6L * 3600_000L;
     private static final long OVERRIDES_PULL_TTL_MS = 6L * 3600_000L;
     private static final int MAX_FOLDER_CACHE_ENTRIES = 256;
@@ -195,6 +195,8 @@ public final class GoogleDriveSink implements StorageSink {
             uploadKitFile(client, toolsId, "naru_read.py", DriveRules.mime("naru_read.py"), naruReadBytes);
 
             ensurePhoneOverridesStub(c, client, rootId, epoch);
+            uploadKitFile(client, rootId, "_meta.json", "application/json",
+                    CloudKitHelper.buildMetaJsonBytes(c, id(), KIT_VERSION));
 
             synchronized (Config.DRIVE_STATE_LOCK) {
                 if (Config.driveAccountEpoch() == epoch) {
@@ -671,7 +673,8 @@ public final class GoogleDriveSink implements StorageSink {
             return;
         }
 
-        boolean sourceChanged = (meta.size != row.size || meta.mtimeMs != row.mtimeMs);
+        boolean sourceChanged = (meta.size != row.size || meta.mtimeMs != row.mtimeMs
+                || meta.mtimeMs <= 0L || (System.currentTimeMillis() - meta.mtimeMs) < EventRules.STABLE_AGE_MS);
         if (sourceChanged) {
             row.size = meta.size;
             row.mtimeMs = meta.mtimeMs;

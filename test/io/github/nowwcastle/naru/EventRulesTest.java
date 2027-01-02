@@ -41,16 +41,27 @@ public final class EventRulesTest {
         assert EventRules.STABLE_AGE_MS == 60_000L : "60s stable age";
         assert EventRules.UNCLASSIFIED_TTL_MS == 48L * 3600_000L : "48h TTL";
         assert EventRules.UNCLASSIFIED_MAX_GROUPS == 50 : "max 50 groups";
+        String normMonth = DriveRules.monthKey(1798848000000000L);
+        assert normMonth.startsWith("202") : "microsecond timestamp must not produce +58968-: " + normMonth;
         assert EventRules.DEFAULT_EXCLUDED_PACKAGES.contains("io.github.nowwcastle.naru");
         assert EventRules.DEFAULT_EXCLUDED_PACKAGES.contains("com.android.systemui");
         assert EventRules.DEFAULT_TAGS.contains("otp");
         assert EventRules.DEFAULT_TAGS.contains("payment");
         assert EventRules.DEFAULT_TAGS.contains("delivery");
         assert EventRules.DEFAULT_TAGS.contains("chat");
+        assert EventRules.DEFAULT_TAGS.contains("call");
+        assert EventRules.DEFAULT_TAGS.contains("email");
+        assert EventRules.DEFAULT_TAGS.contains("schedule");
+        assert EventRules.DEFAULT_TAGS.contains("social");
         assert EventRules.DEFAULT_TAGS.contains("promo");
         assert EventRules.DEFAULT_TAGS.contains("system");
         assert EventRules.DEFAULT_TAGS.contains("ignore");
-        assert EventRules.DEFAULT_TAGS.size() == 7 : "expected 7 default tags";
+        assert EventRules.DEFAULT_TAGS.size() == 11 : "expected 11 default tags";
+        assert EventRules.isUrgentEvent("noti", "otp");
+        assert EventRules.isUrgentEvent("sms", "unclassified");
+        assert !EventRules.isUrgentEvent("sms", "promo");
+        assert !EventRules.isUrgentEvent("sms", "ignore");
+        assert !EventRules.isUrgentEvent("noti", "chat");
     }
 
     private static void testGroupKeyAndTagResolution() {
@@ -117,6 +128,23 @@ public final class EventRulesTest {
 
         assert "system".equals(EventRules.resolveTag(
                 "com.android.vending", "updates", "Play", null, "업데이트", "백업 및 동기화가 완료되었습니다", null));
+        assert "call".equals(EventRules.resolveTag(
+                "com.samsung.android.dialer", "missed", "Dialer", "missed_call", "부재중 전화", "010-0000-0000", null));
+        assert "email".equals(EventRules.resolveTag(
+                "com.google.android.gm", "mail_main", "Gmail", "email", "Weekly", "Digest", null));
+        assert "schedule".equals(EventRules.resolveTag(
+                "com.example.calendar", "reminders", "Calendar", "", "일정", "10분 후 회의 시작", null));
+        assert "social".equals(EventRules.resolveTag(
+                "com.instagram.android", "likes", "IG", "social", "알림", "회원님을 팔로우합니다", null));
+        // Anti-collision guards:
+        assert "chat".equals(EventRules.resolveTag(
+                "com.viber.voip", "default", "Ana", "msg", "Ana", "calling later", null));
+        assert "promo".equals(EventRules.resolveTag(
+                "com.travel.app", "event_info", "Travel", "", "이벤트", "캐시백 이벤트", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.mail.app", "unread", "Inbox", "", "Summary", "3 items waiting", null));
+        assert "unclassified".equals(EventRules.resolveTag(
+                "com.forum.app", "thread", "Forum", "", "Topic", "New comment posted", null));
         assert "system".equals(EventRules.resolveTag(
                 "com.os", "system_alerts", "OS", null, "Battery", "Software update available", null));
 

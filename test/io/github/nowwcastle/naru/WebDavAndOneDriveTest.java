@@ -211,6 +211,11 @@ public final class WebDavAndOneDriveTest {
             assert "acc1".equals(tr.accessToken) && "ref2".equals(tr.refreshToken);
             assert "user@example.com".equals(OneDriveClient.fetchUserEmail(graph, tr.accessToken));
 
+            // Real deep-link redirect validation & cross-flow replay protection
+            String odCb = OneDriveClient.REDIRECT_URI_CUSTOM + "?code=od_code_123&state=st_od";
+            assert "od_code_123".equals(OAuthPkce.extractAuthCode(odCb, "st_od", OneDriveClient.REDIRECT_URI_CUSTOM));
+            expectInvalid(() -> OAuthPkce.extractAuthCode(odCb, "st_od", OAuthPkce.REDIRECT_URI));
+
             OneDriveClient od = new OneDriveClient("cid", "ref1", tokenEp, graph, rotated::set);
             assert od.downloadBytes("2027-01/events/2027-01-01.jsonl") == null;
             od.putSmallBytes("2027-01/events/2027-01-01.jsonl", "application/x-ndjson",

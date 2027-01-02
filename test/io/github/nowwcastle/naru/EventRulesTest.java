@@ -32,6 +32,7 @@ public final class EventRulesTest {
         testRetryDelayAndRetryAfter();
         testCanonicalIdentities();
         testDriveRulesHelpers();
+        testBilingualLocaleHelper();
         testAnonymizedCorpus();
         System.out.println("EventRulesTest: ALL PASSED");
     }
@@ -440,6 +441,22 @@ public final class EventRulesTest {
         assert expectedMerged.equals(merged) : "Unexpected merged JSONL: " + merged;
         assert DriveRules.extractJsonlIds(merged).size() == 4;
         assert DriveRules.extractJsonlIds(merged).containsAll(Arrays.asList("e1", "e2", "e3", "e4"));
+    }
+
+    private static void testBilingualLocaleHelper() {
+        java.util.Locale prev = java.util.Locale.getDefault();
+        try {
+            java.util.Locale.setDefault(java.util.Locale.KOREAN);
+            assert L.isKo() : "Korean locale";
+            assert "한글".equals(L.t("한글", "English")) : "ko text";
+            assert L.aiOnboardingPrompt().contains("연결해 줘") : "ko prompt";
+            java.util.Locale.setDefault(java.util.Locale.US);
+            assert !L.isKo() : "English locale";
+            assert "English".equals(L.t("한글", "English")) : "en text";
+            assert L.aiOnboardingPrompt().contains("Connect my Google Drive") : "en prompt";
+        } finally {
+            java.util.Locale.setDefault(prev);
+        }
     }
 
     private static void testAnonymizedCorpus() throws IOException {

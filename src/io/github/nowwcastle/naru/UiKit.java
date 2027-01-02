@@ -113,7 +113,7 @@ final class UiKit {
         hdr.setMinimumHeight(dp(c, 48));
         hdr.setClickable(true);
         hdr.setFocusable(true);
-        hdr.setContentDescription(title + (initialExpanded ? ", 접기" : ", 펼치기"));
+        hdr.setContentDescription(title + (initialExpanded ? L.t(", 접기", ", collapse") : L.t(", 펼치기", ", expand")));
 
         if (leadingIcon != null) {
             ImageView lead = new ImageView(c);
@@ -177,7 +177,7 @@ final class UiKit {
                 state[0] = next;
                 sep.setVisibility(next ? View.VISIBLE : View.GONE);
                 body.setVisibility(next ? View.VISIBLE : View.GONE);
-                hdr.setContentDescription(title + (next ? ", 접기" : ", 펼치기"));
+                hdr.setContentDescription(title + (next ? L.t(", 접기", ", collapse") : L.t(", 펼치기", ", expand")));
                 NaruMotion.rotateChevron(chevron, next);
                 if (onToggle != null) {
                     onToggle.onChanged(next);
@@ -439,9 +439,25 @@ final class UiKit {
         }
     }
 
+    static String appVersionBadge(Context c) {
+        String ver = "2.1.1";
+        if (c != null) {
+            try {
+                android.content.pm.PackageInfo pi =
+                        c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+                if (pi != null && pi.versionName != null && !pi.versionName.trim().isEmpty()) {
+                    ver = pi.versionName.trim();
+                }
+            } catch (Exception ignored) {
+                // Fallback to literal version string.
+            }
+        }
+        return "v" + ver + (Config.isFullVariant(c) ? " FULL" : " CORE");
+    }
+
     static String maskKeyDisplay(String key) {
         if (key == null || key.length() < 16) {
-            return "(미생성)";
+            return L.t("(미생성)", "(not generated)");
         }
         return key.substring(0, 10) + "••••••••" + key.substring(key.length() - 6);
     }
@@ -522,14 +538,14 @@ final class UiKit {
             checked[i] = current.contains(entry.pkg);
         }
         NaruTheme.newAlertDialog(c)
-                .setTitle(forExcluded ? "제외 앱 선택" : "웹훅 허용 앱 선택 (비우면 전체)")
+                .setTitle(forExcluded ? L.t("제외 앱 선택", "Select Excluded Apps") : L.t("웹훅 허용 앱 선택 (비우면 전체)", "Webhook Allowed Apps (empty = all)"))
                 .setMultiChoiceItems(labels, checked, new DialogInterface.OnMultiChoiceClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which, boolean isChecked) {
                         checked[which] = isChecked;
                     }
                 })
-                .setPositiveButton("저장", new DialogInterface.OnClickListener() {
+                .setPositiveButton(L.t("저장", "Save"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         Set<String> updated = new LinkedHashSet<String>();
@@ -546,7 +562,7 @@ final class UiKit {
                         onSaved.run();
                     }
                 })
-                .setNegativeButton("취소", null)
+                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .show();
     }
 
@@ -630,7 +646,7 @@ final class UiKit {
 
         TextView badge = t.makeMonoBadge(
                 c,
-                Config.isFullVariant(c) ? "v2.1 FULL" : "v2.1 CORE",
+                appVersionBadge(c),
                 t.accentSoft,
                 t.accent,
                 t.strokeStrong);
@@ -643,7 +659,7 @@ final class UiKit {
         themeBtn.setBackground(NaruTheme.pill(c, t.tray, t.stroke));
         themeBtn.setClickable(true);
         themeBtn.setFocusable(true);
-        themeBtn.setContentDescription(t.dark ? "라이트 모드로 전환" : "다크 모드로 전환");
+        themeBtn.setContentDescription(t.dark ? L.t("라이트 모드로 전환", "Switch to light mode") : L.t("다크 모드로 전환", "Switch to dark mode"));
         ImageView themeIcon = new ImageView(c);
         themeIcon.setImageDrawable(NaruIcons.icon(
                 c, t.dark ? NaruIcons.SUN : NaruIcons.MOON, t.textSecondary));
@@ -674,7 +690,7 @@ final class UiKit {
         FrameLayout dismissBtn = new FrameLayout(c);
         dismissBtn.setClickable(true);
         dismissBtn.setFocusable(true);
-        dismissBtn.setContentDescription("알림 배너 닫기");
+        dismissBtn.setContentDescription(L.t("알림 배너 닫기", "Dismiss banner"));
         ImageView dismissIv = new ImageView(c);
         dismissIv.setImageDrawable(NaruIcons.icon(c, NaruIcons.CLOSE, t.textSecondary));
         dismissIv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -704,7 +720,7 @@ final class UiKit {
         tab1Wrap.setPadding(dp(c, 10), dp(c, 6), dp(c, 10), dp(c, 6));
         tab1Wrap.setOnClickListener(onTab1);
         TextView tab1Label = new TextView(c);
-        tab1Label.setText("연결 & 설정");
+        tab1Label.setText(L.t("연결 & 설정", "Setup"));
         tab1Label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         tab1Label.setSingleLine(true);
         tab1Label.setEllipsize(TextUtils.TruncateAt.END);
@@ -725,7 +741,7 @@ final class UiKit {
         tab2Wrap.setPadding(dp(c, 8), dp(c, 6), dp(c, 8), dp(c, 6));
         tab2Wrap.setOnClickListener(onTab2);
         TextView tab2Label = new TextView(c);
-        tab2Label.setText("미분류 빠른 교정");
+        tab2Label.setText(L.t("미분류 빠른 교정", "Quick-Fix"));
         tab2Label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         tab2Label.setSingleLine(true);
         tab2Label.setEllipsize(TextUtils.TruncateAt.END);
@@ -804,15 +820,15 @@ final class UiKit {
             TextView tab2Badge,
             int activeTab,
             int unclCount) {
-        tab1Wrap.setContentDescription("연결 및 설정 탭");
-        tab2Label.setText("미분류 빠른 교정");
+        tab1Wrap.setContentDescription(L.t("연결 및 설정 탭", "Setup tab"));
+        tab2Label.setText(L.t("미분류 빠른 교정", "Quick-Fix"));
         if (unclCount > 0) {
             tab2Badge.setText(String.valueOf(unclCount));
             tab2Badge.setVisibility(View.VISIBLE);
-            tab2Wrap.setContentDescription("미분류 빠른 교정 탭, " + unclCount + "개 대기");
+            tab2Wrap.setContentDescription(L.t("미분류 빠른 교정 탭, " + unclCount + "개 대기", "Quick-Fix tab, " + unclCount + " pending"));
         } else {
             tab2Badge.setVisibility(View.GONE);
-            tab2Wrap.setContentDescription("미분류 빠른 교정 탭");
+            tab2Wrap.setContentDescription(L.t("미분류 빠른 교정 탭", "Quick-Fix tab"));
         }
         styleSegmentedTab(c, tab1Wrap, tab1Label, null, activeTab == 0);
         styleSegmentedTab(c, tab2Wrap, tab2Label, tab2Badge, activeTab == 1);
@@ -826,7 +842,7 @@ final class UiKit {
         final String key = Config.ensureNaruKey(c);
         final ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null) {
-            Toast.makeText(c, "클립보드를 사용할 수 없습니다.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(c, L.t("클립보드를 사용할 수 없습니다.", "Clipboard unavailable."), Toast.LENGTH_SHORT).show();
             return;
         }
         ClipData clip = ClipData.newPlainText("NARU_KEY", key);
@@ -859,6 +875,6 @@ final class UiKit {
                 }
             }
         }, 60_000L);
-        Toast.makeText(c, "NARU_KEY를 클립보드에 복사했습니다 (60초 후 자동 삭제).", Toast.LENGTH_SHORT).show();
+        Toast.makeText(c, L.t("NARU_KEY를 클립보드에 복사했습니다 (60초 후 자동 삭제).", "NARU_KEY copied to clipboard (auto-clears in 60s)."), Toast.LENGTH_SHORT).show();
     }
 }

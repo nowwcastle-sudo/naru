@@ -139,7 +139,7 @@ public final class BridgeService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification alert = new Notification.Builder(c, ALERT_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_notify_error)
-                .setContentTitle(c.getString(R.string.app_name) + " 점검 필요")
+                .setContentTitle(c.getString(R.string.app_name) + L.t(" 점검 필요", " Needs Attention"))
                 .setContentText(alertMsg)
                 .setStyle(new Notification.BigTextStyle().bigText(alertMsg))
                 .setAutoCancel(true)
@@ -153,33 +153,33 @@ public final class BridgeService extends Service {
         if (Config.driveActive(c)) {
             String ec = Config.lastDriveErrorCode(c);
             if (Config.driveErrorStreak(c) > 0 && (Config.ERR_AUTH_401.equals(ec) || Config.ERR_SCOPE_403_404.equals(ec))) {
-                return "Google Drive 재로그인이 필요합니다 (" + ec + ").";
+                return L.t("Google Drive 재로그인이 필요합니다 (", "Google Drive sign-in required (") + ec + ").";
             }
         }
         if (Config.onedriveActive(c)) {
             String ec = Config.onedriveErrorCode(c);
             if (Config.onedriveErrorStreak(c) > 0 && (Config.ERR_AUTH_401.equals(ec) || Config.ERR_SCOPE_403_404.equals(ec))) {
-                return "OneDrive 재로그인이 필요합니다 (" + ec + ").";
+                return L.t("OneDrive 재로그인이 필요합니다 (", "OneDrive sign-in required (") + ec + ").";
             }
         }
         if (Config.webdavActive(c)) {
             String ec = Config.webdavErrorCode(c);
             if (Config.webdavErrorStreak(c) > 0 && (Config.ERR_AUTH_401.equals(ec) || Config.ERR_SCOPE_403_404.equals(ec))) {
-                return "NAS/WebDAV 인증 확인이 필요합니다 (" + ec + ").";
+                return L.t("NAS/WebDAV 인증 확인이 필요합니다 (", "NAS/WebDAV credentials check required (") + ec + ").";
             }
         }
         OutboxStore db = OutboxStore.get(c);
         if (Config.driveActive(c) && db.pendingEventsCount(OutboxStore.SINK_GDRIVE) > 0
                 && Config.lastDriveOkMs(c) > 0L && (now - Config.lastDriveOkMs(c)) > STALE_CLOUD_MS) {
-            return "Google Drive 전송이 16시간 이상 지연되었습니다.";
+            return L.t("Google Drive 전송이 16시간 이상 지연되었습니다.", "Google Drive sync delayed over 16h.");
         }
         if (Config.onedriveActive(c) && db.pendingEventsCount(OutboxStore.SINK_ONEDRIVE) > 0
                 && Config.lastOneDriveFlushMs(c) > 0L && (now - Config.lastOneDriveFlushMs(c)) > STALE_CLOUD_MS) {
-            return "OneDrive 전송이 16시간 이상 지연되었습니다.";
+            return L.t("OneDrive 전송이 16시간 이상 지연되었습니다.", "OneDrive sync delayed over 16h.");
         }
         if (Config.webdavActive(c) && db.pendingEventsCount(OutboxStore.SINK_WEBDAV) > 0
                 && Config.lastWebdavFlushMs(c) > 0L && (now - Config.lastWebdavFlushMs(c)) > STALE_CLOUD_MS) {
-            return "NAS/WebDAV 전송이 16시간 이상 지연되었습니다.";
+            return L.t("NAS/WebDAV 전송이 16시간 이상 지연되었습니다.", "NAS/WebDAV sync delayed over 16h.");
         }
         return null;
     }
@@ -211,11 +211,11 @@ public final class BridgeService extends Service {
                 0,
                 new Intent(c, MainActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        String title = c.getString(R.string.app_name) + (Config.enabled(c) ? " 실행 중" : " 일시정지");
+        String title = c.getString(R.string.app_name) + (Config.enabled(c) ? L.t(" 실행 중", " Running") : L.t(" 일시정지", " Paused"));
         return new Notification.Builder(c, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
                 .setContentTitle(title)
-                .setContentText("상태 확인 중...")
+                .setContentText(L.t("상태 확인 중...", "Checking status..."))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(pi)
@@ -259,7 +259,7 @@ public final class BridgeService extends Service {
                 new Intent(c, MainActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        String title = c.getString(R.string.app_name) + (Config.enabled(c) ? " 실행 중" : " 일시정지");
+        String title = c.getString(R.string.app_name) + (Config.enabled(c) ? L.t(" 실행 중", " Running") : L.t(" 일시정지", " Paused"));
         String status = statusSummary(c);
 
         return new Notification.Builder(c, CHANNEL_ID)
@@ -275,46 +275,46 @@ public final class BridgeService extends Service {
 
     public static String statusSummary(Context c) {
         if (!Config.enabled(c)) {
-            return "일시정지됨 (수집·전송 중지)";
+            return L.t("일시정지됨 (수집·전송 중지)", "Paused (capture & sync stopped)");
         }
         OutboxStore db = OutboxStore.get(c);
         StringBuilder sb = new StringBuilder();
         if (Config.driveActive(c)) {
-            sb.append("Drive 활성 (대기 ").append(db.pendingEventsCount(OutboxStore.SINK_GDRIVE)).append("건");
+            sb.append(L.t("Drive 활성 (대기 ", "Drive active (pending ")).append(db.pendingEventsCount(OutboxStore.SINK_GDRIVE)).append(L.t("건", ""));
             if (Config.audioEnabled(c)) {
-                sb.append(", 녹음 ").append(db.pendingAudioCount()).append("건");
+                sb.append(L.t(", 녹음 ", ", audio ")).append(db.pendingAudioCount()).append(L.t("건", ""));
             }
             sb.append(')');
         } else if (Config.isDriveConnected(c)) {
-            sb.append("Drive 일시정지");
+            sb.append(L.t("Drive 일시정지", "Drive paused"));
         } else {
-            sb.append("Drive 미연결");
+            sb.append(L.t("Drive 미연결", "Drive not connected"));
         }
 
         if (Config.onedriveActive(c)) {
             if (sb.length() > 0) sb.append(" · ");
-            sb.append("OneDrive 활성 (대기 ").append(db.pendingEventsCount(OutboxStore.SINK_ONEDRIVE)).append("건");
+            sb.append(L.t("OneDrive 활성 (대기 ", "OneDrive active (pending ")).append(db.pendingEventsCount(OutboxStore.SINK_ONEDRIVE)).append(L.t("건", ""));
             if (Config.onedriveErrorStreak(c) > 0) {
-                sb.append(", 오류 ").append(Config.onedriveErrorCode(c));
+                sb.append(L.t(", 오류 ", ", err ")).append(Config.onedriveErrorCode(c));
             }
             sb.append(')');
         }
         if (Config.webdavActive(c)) {
             if (sb.length() > 0) sb.append(" · ");
-            sb.append("WebDAV 활성 (대기 ").append(db.pendingEventsCount(OutboxStore.SINK_WEBDAV)).append("건");
+            sb.append(L.t("WebDAV 활성 (대기 ", "WebDAV active (pending ")).append(db.pendingEventsCount(OutboxStore.SINK_WEBDAV)).append(L.t("건", ""));
             if (Config.webdavErrorStreak(c) > 0) {
-                sb.append(", 오류 ").append(Config.webdavErrorCode(c));
+                sb.append(L.t(", 오류 ", ", err ")).append(Config.webdavErrorCode(c));
             }
             sb.append(')');
         }
         if (Config.webhookActive(c)) {
-            sb.append(" · Webhook 활성 (대기 ")
+            sb.append(L.t(" · Webhook 활성 (대기 ", " · Webhook active (pending "))
                     .append(db.pendingEventsCount(OutboxStore.SINK_WEBHOOK))
-                    .append("건)");
+                    .append(L.t("건)", ")"));
         }
         int uncl = db.unclassifiedCount();
         if (uncl > 0) {
-            sb.append(" · 미분류 ").append(uncl).append("그룹");
+            sb.append(L.t(" · 미분류 ", " · unclassified ")).append(uncl).append(L.t("그룹", " groups"));
         }
         return sb.toString();
     }

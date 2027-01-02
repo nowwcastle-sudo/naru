@@ -523,6 +523,10 @@ public final class OAuthPkce {
                 && EXPECTED_PATH.equals(path)
                 && (host == null || host.isEmpty())
                 && port == -1;
+        boolean isOneDrive = EXPECTED_SCHEME.equals(scheme)
+                && OneDriveClient.EXPECTED_HOST.equals(host)
+                && OneDriveClient.EXPECTED_PATH.equals(path)
+                && port == -1;
         boolean isReverse = scheme != null
                 && scheme.startsWith(REVERSE_CLIENT_ID_PREFIX)
                 && scheme.length() > REVERSE_CLIENT_ID_PREFIX.length()
@@ -534,7 +538,7 @@ public final class OAuthPkce {
                 && port > 0
                 && LOOPBACK_PATH.equals(path);
 
-        if (!isCustom && !isReverse && !isLoopback) {
+        if (!isCustom && !isOneDrive && !isReverse && !isLoopback) {
             throw new IllegalArgumentException(
                     "Unexpected redirect URI: scheme=" + scheme + " path=" + path);
         }

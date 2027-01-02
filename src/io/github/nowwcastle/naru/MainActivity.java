@@ -176,34 +176,34 @@ public final class MainActivity extends Activity
     @Override
     public void onDriveDisconnected() {
         OAuthCoordinator.closeLoopback(); Config.clearPkcePending(this);
-        clearOAuthBanner(); toast("Google Drive 연결이 해제되었습니다.");
+        clearOAuthBanner(); toast(L.t("Google Drive 연결이 해제되었습니다.", "Google Drive disconnected."));
     }
     @Override
     public void onOneDriveDisconnected() {
         OAuthCoordinator.closeLoopback(); Config.clearPkcePending(this);
-        SinkDispatcher.resetOneDriveCaches(); clearOAuthBanner(); toast("OneDrive 연결이 해제되었습니다.");
+        SinkDispatcher.resetOneDriveCaches(); clearOAuthBanner(); toast(L.t("OneDrive 연결이 해제되었습니다.", "OneDrive disconnected."));
     }
     @Override
     public void startOneDrivePkceFlow() {
         String cid = Config.effectiveOneDriveClientId(this);
-        if (cid.isEmpty()) { toast("OneDrive Client ID를 먼저 입력하세요."); return; }
+        if (cid.isEmpty()) { toast(L.t("OneDrive Client ID를 먼저 입력하세요.", "Enter OneDrive Client ID first.")); return; }
         String v = OAuthPkce.generateCodeVerifier(), s = OAuthPkce.generateState();
         Config.setPkceProvider(this, Config.PKCE_PROVIDER_ONEDRIVE);
         Config.savePkcePending(this, v, s, cid, OneDriveClient.REDIRECT_URI_CUSTOM);
         String url = OneDriveClient.buildAuthUrl(cid, OneDriveClient.REDIRECT_URI_CUSTOM, OAuthPkce.codeChallengeS256(v), s);
-        launchExternalActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)), "브라우저를 열 수 없습니다.");
+        launchExternalActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)), L.t("브라우저를 열 수 없습니다.", "Could not open browser."));
     }
     @Override
     public void testWebDavConnection(final String url, final String user, final String secret) {
         final String cleanUrl;
         try { cleanUrl = WebDavClient.validateBaseUrl(url); }
-        catch (IllegalArgumentException e) { toast("주소 오류: " + clipMsg(e.getMessage())); return; }
-        toast("NAS/WebDAV 연결 테스트 중...");
+        catch (IllegalArgumentException e) { toast(L.t("주소 오류: ", "Invalid URL: ") + clipMsg(e.getMessage())); return; }
+        toast(L.t("NAS/WebDAV 연결 테스트 중...", "Testing NAS/WebDAV connection..."));
         runInBackground(() -> {
             try {
                 int code = new WebDavClient().testConnection(cleanUrl, WebDavClient.buildAuthHeader(user, secret));
-                runOnUiIfAlive(() -> toast("연결 성공! (HTTP " + code + ")"));
-            } catch (Exception e) { runOnUiIfAlive(() -> toast("연결 실패: " + clipMsg(e.getMessage()))); }
+                runOnUiIfAlive(() -> toast(L.t("연결 성공! (HTTP ", "Connected! (HTTP ") + code + ")"));
+            } catch (Exception e) { runOnUiIfAlive(() -> toast(L.t("연결 실패: ", "Connection failed: ") + clipMsg(e.getMessage()))); }
         });
     }
 
@@ -238,7 +238,7 @@ public final class MainActivity extends Activity
                         runOnUiIfAlive(new Runnable() {
                             @Override
                             public void run() {
-                                toast("'" + tag + "' 태그 적용됨");
+                                toast(L.t("'" + tag + "' 태그 적용됨", "Applied tag '" + tag + "'"));
                                 renderCurrentTab();
                             }
                         });
@@ -304,7 +304,7 @@ public final class MainActivity extends Activity
     public void launchNotificationListenerSettings() {
         launchExternalActivity(
                 new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
-                "알림 접근 설정 화면을 열 수 없습니다.");
+                L.t("알림 접근 설정 화면을 열 수 없습니다.", "Could not open Notification Access settings."));
     }
 
     @Override
@@ -316,7 +316,7 @@ public final class MainActivity extends Activity
         } catch (ActivityNotFoundException e) {
             launchExternalActivity(
                     new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-                    "배터리 최적화 설정을 열 수 없습니다.");
+                    L.t("배터리 최적화 설정을 열 수 없습니다.", "Could not open Battery Optimization settings."));
         }
     }
 
@@ -340,7 +340,7 @@ public final class MainActivity extends Activity
         try {
             startActivityForResult(intent, REQ_SAF_TREE);
         } catch (ActivityNotFoundException e) {
-            toast("SAF 폴더 선택기를 열 수 없습니다.");
+            toast(L.t("SAF 폴더 선택기를 열 수 없습니다.", "Could not open folder picker."));
         }
     }
 
@@ -348,7 +348,7 @@ public final class MainActivity extends Activity
     public void startDrivePkceFlow() {
         String clientId = Config.effectiveClientId(this);
         if (clientId.isEmpty()) {
-            toast("Custom OAuth Client ID를 먼저 입력하세요.");
+            toast(L.t("Custom OAuth Client ID를 먼저 입력하세요.", "Enter Custom OAuth Client ID first."));
             return;
         }
         String mode = Config.oauthRedirectMode(this);
@@ -361,13 +361,13 @@ public final class MainActivity extends Activity
                 newReceiver = new OAuthPkce.LoopbackReceiver();
                 redirectUri = newReceiver.redirectUri();
             } catch (IOException e) {
-                toast("로컬 루프백 수신기 시작 실패: " + clipMsg(e.getMessage()));
+                toast(L.t("로컬 루프백 수신기 시작 실패: ", "Failed to start local loopback: ") + clipMsg(e.getMessage()));
                 return;
             }
         } else if (OAuthPkce.REDIRECT_MODE_REVERSE.equals(mode)) {
             redirectUri = OAuthPkce.reverseClientIdRedirectUri(clientId);
             if (redirectUri.isEmpty() || !SettingsTab.isReverseRedirectSupported(this, clientId)) {
-                toast("이 APK에는 Reverse Client ID 스킴이 등록되어 있지 않습니다. '로컬 루프백' 또는 '커스텀 스킴'을 선택하세요.");
+                toast(L.t("이 APK에는 Reverse Client ID 스킴이 등록되어 있지 않습니다. '로컬 루프백' 또는 '커스텀 스킴'을 선택하세요.", "Reverse Client ID scheme is not registered in this APK. Select 'Local Loopback' or 'Custom Scheme'."));
                 return;
             }
         } else {
@@ -383,7 +383,7 @@ public final class MainActivity extends Activity
         if (newReceiver != null) {
             OAuthCoordinator.startLoopback(
                     newReceiver, LOOPBACK_TIMEOUT_MS, state, getApplicationContext());
-            showOAuthBanner("로컬 루프백 대기 중 (" + redirectUri + ")...", false);
+            showOAuthBanner(L.t("로컬 루프백 대기 중 (", "Waiting for loopback (") + redirectUri + ")...", false);
         }
 
         String authUrl = OAuthPkce.buildAuthUrl(clientId, redirectUri, challenge, state);
@@ -393,11 +393,11 @@ public final class MainActivity extends Activity
         } catch (ActivityNotFoundException e) {
             OAuthCoordinator.closeLoopback();
             Config.clearPkcePending(this);
-            toast("브라우저를 열 수 없습니다.");
+            toast(L.t("브라우저를 열 수 없습니다.", "Could not open browser."));
         } catch (Exception e) {
             OAuthCoordinator.closeLoopback();
             Config.clearPkcePending(this);
-            toast("브라우저를 열 수 없습니다: " + clipMsg(e.getMessage()));
+            toast(L.t("브라우저를 열 수 없습니다: ", "Could not open browser: ") + clipMsg(e.getMessage()));
         }
     }
 
@@ -416,7 +416,7 @@ public final class MainActivity extends Activity
         runOnUiIfAlive(new Runnable() {
             @Override
             public void run() {
-                showOAuthBanner("OAuth 루프백 대기 종료: " + clipMsg(message), true);
+                showOAuthBanner(L.t("OAuth 루프백 대기 종료: ", "OAuth loopback ended: ") + clipMsg(message), true);
             }
         });
     }
@@ -447,12 +447,12 @@ public final class MainActivity extends Activity
         String cid = Config.pkceClientId(this), redir = Config.pkceRedirectUri(this);
         final String code;
         try { code = OAuthPkce.extractAuthCode(uriStr, s, redir); }
-        catch (RuntimeException e) { showOAuthBanner("OneDrive 연결 실패: " + clipMsg(e.getMessage()), true); return; }
+        catch (RuntimeException e) { showOAuthBanner(L.t("OneDrive 연결 실패: ", "OneDrive sign-in failed: ") + clipMsg(e.getMessage()), true); return; }
         Config.clearPkcePending(this);
-        showOAuthBanner("OneDrive 토큰 교환 중...", false);
+        showOAuthBanner(L.t("OneDrive 토큰 교환 중...", "Exchanging OneDrive token..."), false);
         OAuthCoordinator.exchangeOneDriveAsync(getApplicationContext(), cid, code, v, redir, (email, err) -> runOnUiIfAlive(() -> {
-            if (err != null) showOAuthBanner("OneDrive 토큰 교환 오류: " + clipMsg(err), true);
-            else { showOAuthBanner("OneDrive 연결 완료" + (email == null || email.isEmpty() ? "" : " (" + email + ")"), false); renderCurrentTab(); }
+            if (err != null) showOAuthBanner(L.t("OneDrive 토큰 교환 오류: ", "OneDrive token error: ") + clipMsg(err), true);
+            else { showOAuthBanner(L.t("OneDrive 연결 완료", "OneDrive connected") + (email == null || email.isEmpty() ? "" : " (" + email + ")"), false); renderCurrentTab(); }
         }));
     }
 
@@ -464,7 +464,7 @@ public final class MainActivity extends Activity
         final String clientSecret = Config.effectiveClientSecret(this);
 
         if (!Config.hasActivePkceSession(this) || verifier.isEmpty() || clientId.isEmpty()) {
-            showOAuthBanner("OAuth 세션 정보가 만료되었습니다. 다시 시도하세요.", true);
+            showOAuthBanner(L.t("OAuth 세션 정보가 만료되었습니다. 다시 시도하세요.", "OAuth session expired. Please try again."), true);
             return;
         }
 
@@ -480,14 +480,14 @@ public final class MainActivity extends Activity
         } catch (IllegalStateException ise) {
             OAuthCoordinator.closeLoopback();
             Config.clearPkcePending(this);
-            showOAuthBanner("Google Drive 연결 실패: " + clipMsg(ise.getMessage()), true);
+            showOAuthBanner(L.t("Google Drive 연결 실패: ", "Google Drive sign-in failed: ") + clipMsg(ise.getMessage()), true);
             return;
         }
 
         OAuthCoordinator.closeLoopback();
         Config.clearPkcePending(this);
 
-        showOAuthBanner("Google Drive 토큰 교환 중...", false);
+        showOAuthBanner(L.t("Google Drive 토큰 교환 중...", "Exchanging Google Drive token..."), false);
         runInBackground(new Runnable() {
             @Override
             public void run() {
@@ -524,13 +524,13 @@ public final class MainActivity extends Activity
                         if (aboutLookupFailed) {
                             if (aboutTransientFailure) {
                                 throw new IllegalStateException(
-                                        "네트워크 또는 Google Drive 일시 오류로 계정 확인(/about)에 실패했습니다. 잠시 후 다시 시도하세요.");
+                                        L.t("네트워크 또는 Google Drive 일시 오류로 계정 확인(/about)에 실패했습니다. 잠시 후 다시 시도하세요.", "Temporary network or Drive error while checking account (/about). Try again."));
                             }
                             throw new IllegalStateException(
-                                    "계정 정보 조회(/about)에 실패해 기존 토큰 재사용 여부를 확인할 수 없습니다. 잠시 후 다시 시도하세요.");
+                                    L.t("계정 정보 조회(/about)에 실패해 기존 토큰 재사용 여부를 확인할 수 없습니다. 잠시 후 다시 시도하세요.", "Account lookup (/about) failed; cannot verify existing token. Try again."));
                         }
                         throw new IllegalStateException(
-                                "refresh_token을 받지 못했습니다. Google 계정 권한 철회 후 다시 시도하세요.");
+                                L.t("refresh_token을 받지 못했습니다. Google 계정 권한 철회 후 다시 시도하세요.", "No refresh_token received. Revoke app access in Google Account and retry."));
                     }
                     Config.saveDriveConnection(MainActivity.this, refreshToken, email);
                     SettingsTab.clearDrafts();
@@ -544,8 +544,8 @@ public final class MainActivity extends Activity
                         public void run() {
                             String suffix = !displayEmail.isEmpty()
                                     ? " (" + displayEmail + ")"
-                                    : (emailLookupDeferred ? " (계정 이메일 조회 일시 실패)" : "");
-                            showOAuthBanner("Google Drive 연결 완료" + suffix, false);
+                                    : (emailLookupDeferred ? L.t(" (계정 이메일 조회 일시 실패)", " (account email lookup deferred)") : "");
+                            showOAuthBanner(L.t("Google Drive 연결 완료", "Google Drive connected") + suffix, false);
                             renderCurrentTab();
                         }
                     });
@@ -553,7 +553,7 @@ public final class MainActivity extends Activity
                     runOnUiIfAlive(new Runnable() {
                         @Override
                         public void run() {
-                            showOAuthBanner("Drive 토큰 교환 오류: " + clipMsg(e.getMessage()), true);
+                            showOAuthBanner(L.t("Drive 토큰 교환 오류: ", "Drive token error: ") + clipMsg(e.getMessage()), true);
                         }
                     });
                 }
@@ -577,7 +577,7 @@ public final class MainActivity extends Activity
                 if (Config.audioEnabled(this)) {
                     SinkDispatcher.kickAudio(this);
                 }
-                toast("녹음 폴더 선택됨: " + label);
+                toast(L.t("녹음 폴더 선택됨: ", "Recording folder selected: ") + label);
                 renderCurrentTab();
             }
         }
@@ -600,7 +600,7 @@ public final class MainActivity extends Activity
     }
 
     private void showAppPickerAsync(final boolean forExcluded) {
-        toast("앱 목록 불러오는 중...");
+        toast(L.t("앱 목록 불러오는 중...", "Loading apps..."));
         runInBackground(new Runnable() {
             @Override
             public void run() {
@@ -623,11 +623,11 @@ public final class MainActivity extends Activity
     @Override
     public void sendTestWebhook(final String url) {
         if (url == null || url.trim().isEmpty()) {
-            toast("웹훅 URL을 먼저 입력하세요.");
+            toast(L.t("웹훅 URL을 먼저 입력하세요.", "Enter Webhook URL first."));
             return;
         }
         final WebhookClient.WebhookPreset preset = Config.webhookPreset(this);
-        toast("테스트 웹훅 전송 중...");
+        toast(L.t("테스트 웹훅 전송 중...", "Sending test webhook..."));
         runInBackground(new Runnable() {
             @Override
             public void run() {
@@ -650,14 +650,14 @@ public final class MainActivity extends Activity
                     runOnUiIfAlive(new Runnable() {
                         @Override
                         public void run() {
-                            toast("웹훅 테스트 전송 성공!");
+                            toast(L.t("웹훅 테스트 전송 성공!", "Test webhook sent!"));
                         }
                     });
                 } catch (final Exception e) {
                     runOnUiIfAlive(new Runnable() {
                         @Override
                         public void run() {
-                            toast("웹훅 테스트 실패: " + e.getMessage());
+                            toast(L.t("웹훅 테스트 실패: ", "Test webhook failed: ") + e.getMessage());
                         }
                     });
                 }

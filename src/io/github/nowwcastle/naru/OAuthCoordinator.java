@@ -186,7 +186,7 @@ final class OAuthCoordinator {
                     // Email lookup is optional.
                 }
                 if (res.refreshToken == null || res.refreshToken.isEmpty()) {
-                    throw new IllegalStateException("OneDrive refresh_token이 응답에 없습니다.");
+                    throw new IllegalStateException(L.t("OneDrive refresh_token이 응답에 없습니다.", "OneDrive response missing refresh_token."));
                 }
                 Config.saveOneDriveConnection(appCtx, res.refreshToken, email);
                 SinkDispatcher.resetOneDriveCaches();

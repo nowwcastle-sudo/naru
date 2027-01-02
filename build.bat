@@ -152,6 +152,7 @@ if errorlevel 1 exit /b 1
 type nul > "build\test\sources.txt"
 for %%F in (
     "src\io\github\nowwcastle\naru\MiniJson.java"
+    "src\io\github\nowwcastle\naru\L.java"
     "src\io\github\nowwcastle\naru\Crypto.java"
     "src\io\github\nowwcastle\naru\Masker.java"
     "src\io\github\nowwcastle\naru\EventRules.java"

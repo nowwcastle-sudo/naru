@@ -267,9 +267,9 @@ final class QuickFixTab {
 
     private static String introText(int segment) {
         if (segment == SEG_RULES) {
-            return "적용 중인 태그 규칙 목록입니다. 직접 추가한 규칙은 바로 삭제할 수 있습니다.";
+            return L.t("적용 중인 태그 규칙 목록입니다. 직접 추가한 규칙은 바로 삭제할 수 있습니다.", "Active tag rules. You can delete local rules directly.");
         }
-        return "최근 48시간 미분류 알림 그룹 (최대 50개). 태그를 지정하면 즉시 반영되고 AI 피드백으로 단방향 전달됩니다.";
+        return L.t("최근 48시간 미분류 알림 그룹 (최대 50개). 태그를 지정하면 즉시 반영되고 AI 피드백으로 단방향 전달됩니다.", "Unclassified groups from the last 48h (up to 50). Assigning a tag applies immediately and sends feedback to your AI.");
     }
 
     private static LinearLayout buildSegmentToggle(
@@ -293,8 +293,8 @@ final class QuickFixTab {
 
     private static void updateSegmentLabels(
             Context c, Button unclBtn, Button rulesBtn, int unclCount, int rulesCount) {
-        unclBtn.setText("미분류 (" + unclCount + ")");
-        rulesBtn.setText("적용 규칙 (" + rulesCount + ")");
+        unclBtn.setText(L.t("미분류 (" + unclCount + ")", "Unclassified (" + unclCount + ")"));
+        rulesBtn.setText(L.t("적용 규칙 (" + rulesCount + ")", "Rules (" + rulesCount + ")"));
         UiKit.styleScopeSegment(c, unclBtn, activeSegment == SEG_UNCLASSIFIED);
         UiKit.styleScopeSegment(c, rulesBtn, activeSegment == SEG_RULES);
     }
@@ -329,8 +329,8 @@ final class QuickFixTab {
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         input.setTextColor(t.text);
         input.setHintTextColor(t.textMuted);
-        input.setHint("앱·발신자·태그 검색");
-        input.setContentDescription("앱, 발신자 또는 태그 검색");
+        input.setHint(L.t("앱·발신자·태그 검색", "Search app, sender, tag"));
+        input.setContentDescription(L.t("앱, 발신자 또는 태그 검색", "Search by app, sender, or tag"));
         input.setMinimumHeight(UiKit.dp(c, 44));
         input.setPadding(0, UiKit.dp(c, 6), 0, UiKit.dp(c, 6));
         input.setText(activeFilter);
@@ -343,7 +343,7 @@ final class QuickFixTab {
         final FrameLayout clearBtn = new FrameLayout(c);
         clearBtn.setClickable(true);
         clearBtn.setFocusable(true);
-        clearBtn.setContentDescription("검색어 지우기");
+        clearBtn.setContentDescription(L.t("검색어 지우기", "Clear search"));
         clearBtn.setVisibility(activeFilter.trim().isEmpty() ? View.GONE : View.VISIBLE);
         ImageView clearIv = new ImageView(c);
         clearIv.setImageDrawable(NaruIcons.icon(c, NaruIcons.CLOSE, t.textMuted));
@@ -435,7 +435,7 @@ final class QuickFixTab {
     private static boolean matchesRuleQuery(Context c, OutboxStore.TagOverrideRow r, String q) {
         String pkg = extractPackage(r.groupKey);
         String appLabel = pkg.isEmpty() ? "" : UiKit.resolveAppLabel(c, pkg);
-        String sourceBadge = OutboxStore.SOURCE_REMOTE.equals(r.source) ? "ai" : "직접";
+        String sourceBadge = OutboxStore.SOURCE_REMOTE.equals(r.source) ? "ai" : L.t("직접", "local");
         return containsLower(r.groupKey, q)
                 || containsLower(r.tag, q)
                 || containsLower(appLabel, q)
@@ -456,15 +456,15 @@ final class QuickFixTab {
 
     private static String scopeLabelForRuleKey(String groupKey) {
         if (groupKey == null) {
-            return "발신자 지정";
+            return L.t("발신자 지정", "Sender");
         }
         if (groupKey.endsWith("|*|*")) {
-            return "앱 전체";
+            return L.t("앱 전체", "Entire app");
         }
         if (groupKey.endsWith("|*")) {
-            return "앱·채널 전체";
+            return L.t("앱·채널 전체", "App + channel");
         }
-        return "발신자 지정";
+        return L.t("발신자 지정", "Sender");
     }
 
     private static void renderEmptyState(
@@ -487,9 +487,9 @@ final class QuickFixTab {
 
         TextView title = new TextView(c);
         if (rulesMode) {
-            title.setText(emptyAll ? "저장된 규칙이 없습니다" : "검색 결과가 없습니다");
+            title.setText(emptyAll ? L.t("저장된 규칙이 없습니다", "No saved rules") : L.t("검색 결과가 없습니다", "No matching results"));
         } else {
-            title.setText(emptyAll ? "정리할 알림이 없습니다" : "검색 결과가 없습니다");
+            title.setText(emptyAll ? L.t("정리할 알림이 없습니다", "All caught up") : L.t("검색 결과가 없습니다", "No matching results"));
         }
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         title.setTypeface(null, Typeface.BOLD);
@@ -500,12 +500,12 @@ final class QuickFixTab {
         TextView sub = new TextView(c);
         if (rulesMode) {
             sub.setText(emptyAll
-                    ? "미분류 탭에서 태그를 지정하거나 AI 규칙을 동기화하면 여기에 표시됩니다."
-                    : "다른 앱 이름·태그·키워드로 찾아보세요.");
+                    ? L.t("미분류 탭에서 태그를 지정하거나 AI 규칙을 동기화하면 여기에 표시됩니다.", "Assign tags in Unclassified or sync AI rules to see them here.")
+                    : L.t("다른 앱 이름·태그·키워드로 찾아보세요.", "Try another app name, tag, or keyword."));
         } else {
             sub.setText(emptyAll
-                    ? "최근 48시간 내 미분류 알림이 없습니다."
-                    : "다른 앱 이름·발신자·본문 키워드로 찾아보세요.");
+                    ? L.t("최근 48시간 내 미분류 알림이 없습니다.", "No unclassified notifications in the last 48 hours.")
+                    : L.t("다른 앱 이름·발신자·본문 키워드로 찾아보세요.", "Try another app name, sender, or keyword."));
         }
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         sub.setTextColor(t.textMuted);
@@ -552,7 +552,7 @@ final class QuickFixTab {
 
         TextView srcBadge = t.makeMonoBadge(
                 c,
-                isLocal ? "직접" : "AI",
+                isLocal ? L.t("직접", "LOCAL") : "AI",
                 isLocal ? t.accentSoft : t.well,
                 isLocal ? t.accent : t.textSecondary,
                 isLocal ? t.strokeStrong : t.stroke);
@@ -638,7 +638,7 @@ final class QuickFixTab {
 
         if (isLocal) {
             Button delBtn = UiKit.makeActionButton(
-                    c, isIgnore ? "무시 해제" : "규칙 삭제", false, true);
+                    c, isIgnore ? L.t("무시 해제", "Unignore") : L.t("규칙 삭제", "Delete"), false, true);
             delBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -661,7 +661,7 @@ final class QuickFixTab {
                                         public void run() {
                                             if (deleted) {
                                                 scheduleUndo(
-                                                        "'" + row.tag + "' 규칙 삭제됨",
+                                                        L.t("'" + row.tag + "' 규칙 삭제됨", "Deleted rule '" + row.tag + "'"),
                                                         row.groupKey,
                                                         false,
                                                         null,
@@ -677,7 +677,7 @@ final class QuickFixTab {
                                                         iconCache,
                                                         gen);
                                             } else {
-                                                host.toast("삭제할 직접 규칙을 찾을 수 없습니다.");
+                                                host.toast(L.t("삭제할 직접 규칙을 찾을 수 없습니다.", "Could not find local rule to delete."));
                                             }
                                             if (RENDER_GEN.get() != gen) {
                                                 return;
@@ -701,7 +701,7 @@ final class QuickFixTab {
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         } else {
             TextView aiHint = new TextView(c);
-            aiHint.setText("Drive AI 규칙 (phone_overrides.json.naru 동기화)");
+            aiHint.setText(L.t("Drive AI 규칙 (phone_overrides.json.naru 동기화)", "Cloud AI rule (synced via phone_overrides.json.naru)"));
             aiHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             aiHint.setTextColor(t.textMuted);
             actionRow.addView(aiHint);
@@ -799,12 +799,12 @@ final class QuickFixTab {
             pillRow.addView(chBadge, chLp);
         }
 
-        TextView countBadge = t.makeMonoBadge(c, group.count + "건", t.accentSoft, t.accent, t.strokeStrong);
+        TextView countBadge = t.makeMonoBadge(c, group.count + L.t("건", "x"), t.accentSoft, t.accent, t.strokeStrong);
         pillRow.addView(countBadge);
 
         if (!group.sender.isEmpty()) {
             TextView senderTv = new TextView(c);
-            senderTv.setText("발신: " + group.sender);
+            senderTv.setText(L.t("발신: ", "From: ") + group.sender);
             senderTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             senderTv.setTextColor(t.textMuted);
             senderTv.setSingleLine(true);
@@ -855,11 +855,11 @@ final class QuickFixTab {
         tray.setPadding(p, p, p, p);
 
         final Button senderOnlyBtn = new Button(c);
-        senderOnlyBtn.setText("이 발신자만");
+        senderOnlyBtn.setText(L.t("이 발신자만", "This sender"));
         final Button channelAllBtn = new Button(c);
-        channelAllBtn.setText("이 앱·채널 전체");
+        channelAllBtn.setText(L.t("이 앱·채널 전체", "App + channel"));
         final Button appAllBtn = new Button(c);
-        appAllBtn.setText("이 앱 전체");
+        appAllBtn.setText(L.t("이 앱 전체", "Entire app"));
 
         senderOnlyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         channelAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -902,7 +902,7 @@ final class QuickFixTab {
             @Override
             public void onClick(View v) {
                 if (!hasPkg) {
-                    host.toast("앱 패키지 정보가 없어 '이 앱 전체'를 선택할 수 없습니다.");
+                    host.toast(L.t("앱 패키지 정보가 없어 '이 앱 전체'를 선택할 수 없습니다.", "Missing package name for 'Entire app' scope."));
                     return;
                 }
                 scopeMode[0] = SCOPE_APP;
@@ -997,7 +997,7 @@ final class QuickFixTab {
             bottomRow.addView(ignoreChip, igLp);
         }
 
-        LinearLayout customChip = makeTagChip(c, t, "+ 커스텀 태그", false, true, new View.OnClickListener() {
+        LinearLayout customChip = makeTagChip(c, t, L.t("+ 커스텀 태그", "+ Custom tag"), false, true, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showCustomTagDialog(c, t, host, cardOuter, group, scopeMode[0], committed);
@@ -1024,7 +1024,7 @@ final class QuickFixTab {
         chip.setMinimumHeight(UiKit.dp(c, 48));
         chip.setClickable(true);
         chip.setFocusable(true);
-        chip.setContentDescription(label + " 태그 적용");
+        chip.setContentDescription(L.t(label + " 태그 적용", "Apply tag " + label));
         chip.setPadding(UiKit.dp(c, 6), UiKit.dp(c, 6), UiKit.dp(c, 6), UiKit.dp(c, 6));
 
         int iconColor;
@@ -1094,32 +1094,32 @@ final class QuickFixTab {
             return;
         }
         if (scopeMode == SCOPE_APP && EventRules.sanitizeKeyPart(group.pkg).isEmpty()) {
-            host.toast("앱 패키지 정보가 없어 '이 앱 전체'를 적용할 수 없습니다.");
+            host.toast(L.t("앱 패키지 정보가 없어 '이 앱 전체'를 적용할 수 없습니다.", "Missing package name for 'Entire app' scope."));
             return;
         }
         if ("ignore".equals(tag)) {
             if (EventRules.isProtectedIgnorePackage(group.pkg)) {
                 NaruTheme.newAlertDialog(c)
-                        .setTitle("무시 보호 앱")
-                        .setMessage("문자·전화 등 필수 통신 앱은 실수로 무시되지 않도록 보호됩니다.")
-                        .setPositiveButton("확인", null)
+                        .setTitle(L.t("무시 보호 앱", "Protected App"))
+                        .setMessage(L.t("문자·전화 등 필수 통신 앱은 실수로 무시되지 않도록 보호됩니다.", "Essential SMS/phone apps are protected from accidental ignore."))
+                        .setPositiveButton(L.t("확인", "OK"), null)
                         .show();
                 return;
             }
             if (scopeMode != SCOPE_SENDER) {
                 String scopeDesc = scopeMode == SCOPE_APP
-                        ? "이 앱 전체 (" + EventRules.pkgWildcardKey(group.pkg) + ")"
-                        : "이 앱·채널 전체 (" + EventRules.channelWildcardKey(group.pkg, group.channelId) + ")";
+                        ? L.t("이 앱 전체 (", "Entire app (") + EventRules.pkgWildcardKey(group.pkg) + ")"
+                        : L.t("이 앱·채널 전체 (", "App + channel (") + EventRules.channelWildcardKey(group.pkg, group.channelId) + ")";
                 NaruTheme.newAlertDialog(c)
-                        .setTitle("광범위 무시 확인")
-                        .setMessage(scopeDesc + " 알림을 앞으로 무시합니다. 계속할까요?")
-                        .setPositiveButton("무시 적용", new DialogInterface.OnClickListener() {
+                        .setTitle(L.t("광범위 무시 확인", "Confirm Broad Ignore"))
+                        .setMessage(L.t(scopeDesc + " 알림을 앞으로 무시합니다. 계속할까요?", "Future notifications for " + scopeDesc + " will be ignored. Continue?"))
+                        .setPositiveButton(L.t("무시 적용", "Ignore"), new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface dialog, int which) {
                                 commitWithAnim(c, host, cardOuter, group, tag, scopeMode, committed);
                             }
                         })
-                        .setNegativeButton("취소", null)
+                        .setNegativeButton(L.t("취소", "Cancel"), null)
                         .show();
                 return;
             }
@@ -1155,7 +1155,7 @@ final class QuickFixTab {
                 MAIN_HANDLER.post(new Runnable() {
                     @Override
                     public void run() {
-                        String msg = "'" + tag + "' 태그 적용됨 (" + scopeSummary(scopeMode) + ")";
+                        String msg = L.t("'" + tag + "' 태그 적용됨 (" + scopeSummary(scopeMode) + ")", "Applied '" + tag + "' (" + scopeSummary(scopeMode) + ")");
                         scheduleUndo(
                                 msg,
                                 normKey,
@@ -1202,12 +1202,12 @@ final class QuickFixTab {
 
     private static String scopeSummary(int scopeMode) {
         if (scopeMode == SCOPE_APP) {
-            return "앱 전체";
+            return L.t("앱 전체", "Entire app");
         }
         if (scopeMode == SCOPE_CHANNEL) {
-            return "채널 전체";
+            return L.t("채널 전체", "channel");
         }
-        return "발신자";
+        return L.t("발신자", "sender");
     }
 
     private static String resolveScopeKey(OutboxStore.UnclassifiedGroupRow group, int scopeMode) {
@@ -1303,7 +1303,7 @@ final class QuickFixTab {
         msgTv.setEllipsize(TextUtils.TruncateAt.END);
         bar.addView(msgTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button undoBtn = UiKit.makeCompactPillButton(c, "실행 취소", false);
+        Button undoBtn = UiKit.makeCompactPillButton(c, L.t("실행 취소", "Undo"), false);
         undoBtn.setTextColor(t.accent);
         undoBtn.setBackground(NaruTheme.pill(c, t.accentSoft, t.strokeStrong));
         undoBtn.setOnClickListener(new View.OnClickListener() {
@@ -1349,7 +1349,7 @@ final class QuickFixTab {
                         MAIN_HANDLER.post(new Runnable() {
                             @Override
                             public void run() {
-                                host.toast("실행 취소되었습니다.");
+                                host.toast(L.t("실행 취소되었습니다.", "Undone."));
                                 if (unclSegBtn != null && rulesSegBtn != null && searchHolder != null) {
                                     reloadAsync(c, t, host, listHost, iconCache, undoBarSlot,
                                             unclSegBtn, rulesSegBtn, searchHolder, gen);
@@ -1384,25 +1384,25 @@ final class QuickFixTab {
         input.setSingleLine(true);
         input.setTextColor(t.text);
         input.setHintTextColor(t.textMuted);
-        input.setHint("예: finance, family, work");
-        input.setContentDescription("커스텀 태그 이름 입력");
+        input.setHint(L.t("예: finance, family, work", "e.g. finance, family, work"));
+        input.setContentDescription(L.t("커스텀 태그 이름 입력", "Enter custom tag name"));
         int pad = UiKit.dp(c, 16);
         input.setPadding(pad, UiKit.dp(c, 12), pad, UiKit.dp(c, 12));
         AlertDialog dialog = NaruTheme.newAlertDialog(c)
-                .setTitle("커스텀 태그 입력")
+                .setTitle(L.t("커스텀 태그 입력", "Custom Tag"))
                 .setView(input)
-                .setPositiveButton("적용", new DialogInterface.OnClickListener() {
+                .setPositiveButton(L.t("적용", "Apply"), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         String tag = input.getText().toString().trim().toLowerCase(Locale.US);
                         if (tag.isEmpty()) {
-                            host.toast("태그를 입력하세요.");
+                            host.toast(L.t("태그를 입력하세요.", "Enter a tag name."));
                             return;
                         }
                         requestTagApply(c, host, cardOuter, group, tag, scopeMode, committed);
                     }
                 })
-                .setNegativeButton("취소", null)
+                .setNegativeButton(L.t("취소", "Cancel"), null)
                 .create();
         dialog.show();
     }

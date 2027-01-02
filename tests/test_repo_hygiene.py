@@ -155,6 +155,30 @@ class RepoHygieneTests(unittest.TestCase):
 
         self.assertEqual(findings, [], "Repository hygiene violations found:\n" + "\n".join(findings))
 
+    def test_ui_java_files_have_no_raw_hangul_outside_L(self) -> None:
+        hangul_re = re.compile(r"[가-힣]")
+        ui_files = (
+            "MainActivity.java",
+            "UiKit.java",
+            "BridgeService.java",
+            "OAuthCoordinator.java",
+            "QuickFixTab.java",
+            "SettingsTab.java",
+        )
+        violations: list[str] = []
+        base = REPO_ROOT / "src" / "io" / "github" / "nowwcastle" / "naru"
+        for name in ui_files:
+            text = (base / name).read_text(encoding="utf-8")
+            if "L.t(L.t(" in text:
+                violations.append(f"{name}: nested L.t(L.t(")
+            for idx, line in enumerate(text.splitlines(), 1):
+                s = line.strip()
+                if s.startswith(("//", "*", "/*")):
+                    continue
+                if hangul_re.search(line) and "L.t(" not in line:
+                    violations.append(f"{name}:{idx}: {s[:80]}")
+        self.assertEqual(violations, [], "Unlocalized Hangul in UI files:\n" + "\n".join(violations))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@
   },
   "pure_java_core": [
     "MiniJson.java",
+    "L.java",
     "Crypto.java",
     "Masker.java",
     "EventRules.java",
